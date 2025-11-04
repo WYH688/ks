@@ -1,3 +1,4 @@
+apt update && apt install -y build-essential
 export UV_INDEX_URL=https://mirrors.aliyun.com/pypi/simple/
 pip config set global.index-url https://mirrors.aliyun.com/pypi/simple/
 pip install uv

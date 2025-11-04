@@ -1,6 +1,7 @@
 import gradio as gr
 from typing import Optional
 from manager import manager
+from conf.userconf import CLIENT_PORT, CLIENT_HOST 
 
 from components import (
     create_top_tab,
@@ -88,4 +89,4 @@ def create_ui() -> gr.Blocks:
 if __name__ == "__main__":
     demo = create_ui()
     demo.queue()
-    demo.launch(server_name="0.0.0.0", server_port=8000, share=False, inbrowser=True, show_error=True, max_threads=100, favicon_path='../../reference/images/giraffe.svg')
+    demo.launch(server_name=CLIENT_HOST, server_port=int(CLIENT_PORT), share=False, inbrowser=True, show_error=True, max_threads=100, favicon_path='../../reference/images/giraffe.svg')

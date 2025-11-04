@@ -6,10 +6,26 @@ import requests, json
 from pymongo import MongoClient
 from fastapi import Depends
 
+import os
+SERVER_PORT = os.getenv("SERVER_PORT", 10002)
+SERVER_HOST = os.getenv("SERVER_HOST", '0.0.0.0')
+
 PAGE_LIMIT=2000
 GEN_STORE_THREASHOLD = 5000
 
-client = MongoClient('mongodb://admin:123@192.168.5.120:17017/')
+# client = MongoClient('mongodb://admin:123@mongodb:27017/')
+# client = MongoClient('mongodb://admin:123@192.168.5.120:17017/')
+import os
+
+# 从环境变量读取 MongoDB 配置
+MONGO_HOST = os.getenv('MONGO_HOST', 'localhost')  # 默认值兜底
+MONGO_PORT = os.getenv('MONGO_PORT', '27017')
+MONGO_USER = os.getenv('MONGO_USER', 'admin')
+MONGO_PASS = os.getenv('MONGO_PASS', '123')
+MONGO_DB = os.getenv('MONGO_DB', 'admin')
+
+# 动态构建连接字符串
+client = MongoClient(f'mongodb://{MONGO_USER}:{MONGO_PASS}@{MONGO_HOST}:{MONGO_PORT}/{MONGO_DB}')
 
 # 数据库
 def get_db():

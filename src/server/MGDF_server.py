@@ -2,6 +2,9 @@ import uvicorn, json
 from fastapi import FastAPI
 from fastapi.routing import APIRoute
 
+
+from dependencies import SERVER_PORT, SERVER_HOST 
+
 # from bson import json_util
 from pydantic import BaseModel
 from typing import Dict
@@ -37,4 +40,4 @@ class DBData(BaseModel):
 def read_root():
     return {"Hello": "World"}
 if __name__ == "__main__":
-    uvicorn.run("MGDF_server:app", host="0.0.0.0", port=19008, reload=True, workers=4)
+    uvicorn.run("MGDF_server:app", host=SERVER_HOST, port=int(SERVER_PORT), reload=True, workers=4)
