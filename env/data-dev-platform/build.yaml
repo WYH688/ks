@@ -147,16 +147,11 @@ services:
       
       echo "[$(date +"%Y-%m-%d %H:%M:%S")] 检查依赖文件..."
       [ -f "requirements.txt" ] || { echo "✗ 未找到 requirements.txt！"; exit 1; }
-      [ -f "requirements_server.txt" ] || { echo "✗ 未找到 requirements_server.txt！"; exit 1; }
       echo "[$(date +"%Y-%m-%d %H:%M:%S")] ✓ 依赖文件存在"
       
       echo "[$(date +"%Y-%m-%d %H:%M:%S")] 安装 requirements.txt..."
       pip install -r requirements.txt
       echo "[$(date +"%Y-%m-%d %H:%M:%S")] ✓ requirements.txt 安装完成"
-      
-      echo "[$(date +"%Y-%m-%d %H:%M:%S")] 安装 requirements_server.txt..."
-      pip install -r requirements_server.txt
-      echo "[$(date +"%Y-%m-%d %H:%M:%S")] ✓ requirements_server.txt 安装完成"
       
       echo "[$(date +"%Y-%m-%d %H:%M:%S")] 检查字体安装依赖..."
       if [ -d "env/dependence_env" ] && [ -f "env/dependence_env/ttf.sh" ] && [ -f "env/dependence_env/SimHei.ttf" ]; then
