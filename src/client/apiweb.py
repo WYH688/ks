@@ -170,7 +170,7 @@ def api_additem_userspace(user_name: str, filedname: str, filedvalue):
     '''
     url = URL + f'standard-api/userspace/add/?user_name={user_name}&filedname={filedname}'
     response = requests.post(url, json=filedvalue)
-    return api_reformat(response, '用户空间信息请求[standard-api/userspace/filedlist]失败')
+    return api_reformat(response, '用户空间信息请求[standard-api/userspace/add]失败')
 # 删
 def api_deleteitem_userspace(user_name: str, filedname: str, item_name: str):
     '''
@@ -179,7 +179,16 @@ def api_deleteitem_userspace(user_name: str, filedname: str, item_name: str):
     '''
     url = URL + f'standard-api/userspace/delete/?user_name={user_name}&filedname={filedname}&item_name={item_name}'
     response = requests.get(url)
-    return api_reformat(response, '用户空间信息请求[standard-api/userspace/filedlist]失败')
+    return api_reformat(response, '用户空间信息请求[standard-api/userspace/delete]失败')
+
+# 测
+def api_test(user_name: str, filedname: str, item_name: str):
+    '''
+    功能简介：发送一条API测试数据，测试API配置链接是否通畅。
+    '''
+    url = URL + f'standard-api/userspace/test/?user_name={user_name}&filedname={filedname}&item_name={item_name}'
+    response = requests.get(url)
+    return api_reformat(response, '用户空间信息请求[standard-api/userspace/test]失败')
 
 def api_get_meta_std(user_name: str, typ: str, file_name: str, filedname: str=None, filedvalue: str=None):
     '''

@@ -10,7 +10,7 @@ from func.datamanager.datamanager import get_droplist
 from common import get_logs, submit_file, download_file, show_pages, get_page_content, close_show, response_checker
 if TYPE_CHECKING:
     from gradio.components import Component
-from func.generator.generator import gr_generate_query, generate_data, list_files, upload_file, refresh, clear_file, store_data, gr_generate_ba_query, get_generation_config, template_input_save, fsg_typ_select, fsg_PR_flush, fsg_Temp_flush, delete_data, read_data,  generation_get_filed_list, show_meta, save_models_config, find_list_models_config, delete_models_config, find_item_models_config, gr_generate_continue, loda_template, make_interrupt, get_all_tasks, close_generation_window
+from func.generator.generator import gr_generate_query, generate_data, list_files, upload_file, refresh, clear_file, store_data, gr_generate_ba_query, get_generation_config, template_input_save, fsg_typ_select, fsg_PR_flush, fsg_Temp_flush, delete_data, read_data,  generation_get_filed_list, show_meta, save_models_config, find_list_models_config, delete_models_config, check_llm_api, find_item_models_config, gr_generate_continue, loda_template, make_interrupt, get_all_tasks, close_generation_window
 
 def show_extra(op):
     if op == 'FewShotGenerator':
@@ -156,7 +156,8 @@ def create_generator_tab() -> Dict[str, "Component"]:
         with gr.Column():
             models_config_update = gr.Button(value='更新配置', scale=1, interactive=False)
             models_config_delete = gr.Button(value='删除配置', scale=1, interactive=False)
-
+        models_config_livecheck = gr.Button(value='API探活', scale=1, interactive=False)
+        
     with gr.Accordion(label="LLM 配置上传", open=False) as llm_tab:
         with gr.Row():
             with gr.Column(scale=4):
@@ -183,9 +184,9 @@ def create_generator_tab() -> Dict[str, "Component"]:
                 models_config_overwrite = gr.Checkbox(label='覆盖同名配置', scale=2, value=False, visible=False)
 
     user_elems.update({models_config_list, models_config_name, api_type, api_base, api_key, deployment_name, temperature, top_p, thread_num, sleep_time,})
-    interactive_elems.update({models_config_list, models_config_update, models_config_delete, api_type, api_base, api_key, deployment_name, temperature, top_p, thread_num, sleep_time, models_config_name, models_config_button, models_config_overwrite})
+    interactive_elems.update({models_config_list, models_config_update, models_config_delete, models_config_livecheck, api_type, api_base, api_key, deployment_name, temperature, top_p, thread_num, sleep_time, models_config_name, models_config_button, models_config_overwrite})
     elem_dict.update(dict(
-        models_config_list=models_config_list, models_config_update=models_config_update, models_config_delete=models_config_delete, llm_tab=llm_tab, models_config=dict(api_type=api_type, api_base=api_base, api_key=api_key,
+        models_config_list=models_config_list, models_config_update=models_config_update, models_config_delete=models_config_delete, models_config_livecheck=models_config_livecheck, llm_tab=llm_tab, models_config=dict(api_type=api_type, api_base=api_base, api_key=api_key,
         deployment_name=deployment_name, temperature=temperature, top_p=top_p,
         thread_num=thread_num, sleep_time=sleep_time), models_config_name=models_config_name, models_config_button=models_config_button, models_config_overwrite=models_config_overwrite
     ))
@@ -289,6 +290,7 @@ def callback_init_generator():
     models_config_list = manager.get_elem_by_name('generation.models_config_list')
     models_config_update = manager.get_elem_by_name('generation.models_config_update')
     models_config_delete = manager.get_elem_by_name('generation.models_config_delete')
+    models_config_livecheck = manager.get_elem_by_name('generation.models_config_livecheck')
     models_config_button = manager.get_elem_by_name('generation.models_config_button')
     # LLM 配置
     api_type = manager.get_elem_by_name('generation.models_config.api_type')
@@ -369,6 +371,8 @@ def callback_init_generator():
     models_config_update.click(find_item_models_config, inputs=[user_name, models_config_list], outputs=[api_type, api_base, api_key, deployment_name, thread_num, sleep_time, temperature, top_p, models_config_name])
     # 大模型配置--删除
     models_config_delete.click(delete_models_config, inputs=[user_name, models_config_list]).then(find_list_models_config, inputs=[user_name], outputs=[models_config_list])
+    # 大模型配置-探活
+    models_config_livecheck.click(check_llm_api, inputs=[user_name, models_config_list], outputs=show_window).then(get_logs, [user_name], [sys_info])
     # 大模型配置--保存
     models_config_button.click(save_models_config, inputs=set(manager.get_list_elems(typ='user')+[gr.State('NamedModelConfig')])).then(find_list_models_config, inputs=[user_name], outputs=[models_config_list])
 

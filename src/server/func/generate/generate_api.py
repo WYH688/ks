@@ -1,5 +1,6 @@
 from typing import Optional, Union
-
+import requests
+import os
 from fastapi import APIRouter, Depends, BackgroundTasks
 from dependencies import get_db
 from pydantic import BaseModel
@@ -239,7 +240,7 @@ def userspace_filedlist_add(user_name, filedname: str, item: FiledConfig, db=Dep
 @router_generate.get("/standard-api/userspace/delete/")
 def userspace_filedlist_delete(user_name, filedname: str, item_name: str, db=Depends(get_db)):
     '''
-    功能简介：为用户空间指定域中添加一条信息。
+    功能简介：为用户空间指定域中删除一条。
     '''
     try:
         user_collection = db['init']
@@ -251,3 +252,76 @@ def userspace_filedlist_delete(user_name, filedname: str, item_name: str, db=Dep
         return {'code':200, 'data':'', 'message':'success'}
     except:
         return {'code':500, 'data':'', 'message':'数据库操作失败'}
+
+# 测试(查询)
+@router_generate.get("/standard-api/userspace/test/")
+def userspace_filedlist_delete(user_name, filedname: str, item_name: str, db=Depends(get_db)):
+    '''功能简介：测试指定API的联通性'''
+    try:
+        # 1. 数据库查询：获取API配置
+        collection = db['init']
+        query = {"name": user_name}
+        # 投影仅保留models_config下的目标item（与查询条件匹配）
+        projection = {f"models_config.{item_name}": 1, "_id": 0}  # 排除_id字段
+        res = collection.find_one(query, projection)
+        
+        # 检查查询结果是否存在
+        if not res:
+            return {"code": 404, "data": "", "message": "未找到用户或配置"}
+        
+        # 提取API配置（注意：从models_config下获取，与投影条件对应）
+        # 若filedname实际是"models_config"，可直接用res.get("models_config")
+        models_config = res.get("models_config")
+        if not models_config or item_name not in models_config:
+            return {"code": 404, "data": "", "message": f"未找到{item_name}对应的API配置"}
+        api_config = models_config[item_name]
+        
+        # 2. 构造外部API请求参数
+        # 处理URL拼接（确保正确的路径分隔）
+        api_base = api_config.get("api_base", "").rstrip("/")
+        url = f"{api_base}/chat/completions" if api_base else ""
+        if not url:
+            return {"code": 400, "data": "", "message": "API基础地址配置为空"}
+        
+        api_key = api_config.get("api_key")
+        deployment_name = api_config.get("deployment_name")
+        if not api_key or not deployment_name:
+            return {"code": 400, "data": "", "message": "API密钥或模型部署名配置缺失"}
+        
+        headers = {
+            "Content-Type": "application/json",
+            "Authorization": f"Bearer {api_key}"
+        }
+        data = {
+            "model": deployment_name,
+            "messages": [
+                {"role": "system", "content": "You are a helpful assistant."},
+                {"role": "user", "content": "你好，请问你是谁!"}
+            ],
+            "stream": False
+        }
+        
+        # 3. 发送请求并处理响应
+        try:
+            response = requests.post(url, headers=headers, json=data, timeout=10)  # 增加超时控制
+            response.raise_for_status()  # 触发HTTP错误（如401、404）
+            return {
+                "code": 200,
+                "data": response.json(),
+                "message": "success"
+            }
+        except requests.exceptions.RequestException as e:
+            # 细化外部API错误信息
+            return {
+                "code": 502,
+                "data": str(e),
+                "message": "外部API请求失败（检查地址、密钥或网络）"
+            }
+    
+    except KeyError as e:
+        return {"code": 500, "data": str(e), "message": "配置字段缺失（检查数据库结构）"}
+    except Exception as e:
+        return {"code": 500, "data": str(e), "message": "服务器内部错误"}
+    
+
+

@@ -7,7 +7,7 @@ from manager import manager
 from conf.userconf import URL, PAGE_LIMIT
 from typing import Optional, Dict, Any, Generator
 from concurrent.futures import ThreadPoolExecutor
-from apiweb import api_read, api_read_page, api_refresh_field, api_store, api_store_filed, api_login, api_logout, api_logs_write, api_logs_read, api_write, api_delete, api_get_filed_list, deprecated_info, api_get_meta_std, api_check_repeat, api_additem_userspace, api_deleteitem_userspace, api_get_userspace, api_get_userspace_item, api_get_argu_data, api_status_abort, api_status_status, api_get_all_generation_tasks
+from apiweb import api_read, api_read_page, api_refresh_field, api_store, api_store_filed, api_login, api_logout, api_logs_write, api_logs_read, api_write, api_delete, api_get_filed_list, deprecated_info, api_get_meta_std, api_check_repeat, api_additem_userspace, api_deleteitem_userspace, api_test, api_get_userspace, api_get_userspace_item, api_get_argu_data, api_status_abort, api_status_status, api_get_all_generation_tasks
 
 from common import update_process_bar, get_logs, response_checker
 from .utils import gen_config_checker, replace_sample_str, generate_query, get_gen_status, watchdogs, get_task_meta
@@ -268,6 +268,19 @@ def delete_models_config(user_name, config_name):
     result = api_deleteitem_userspace(user_name, 'models_config', config_name)
     gr.Info(f"配置[{config_name}]删除成功")
     return gr.update()
+
+# 测
+def check_llm_api(user_name, config_name):
+    if not config_name:
+        gr.Warning('请选择LLM配置')
+        return gr.update()
+    result = api_test(user_name, 'models_config', config_name)
+    gr.Info(f"API探活完成，状态[{result['message']}]")
+    api_logs_write(user_name, f'API探活完成，状态[{result["message"]}]')
+    if result["message"] == 'success':
+        return gr.update(value=result['data'], visible=True)
+    return gr.update(value=result, visible=True)
+
 
 def list_files(dir_path: Optional[str] = None, file_type=['json', 'jsonl', 'txt']) -> Dict[str, Any]:
     try:
