@@ -1,0 +1,188 @@
+services:
+  # 定义一个辅助容器，用于网络检测服务（无修改）
+  network_checker:
+    image: alpine:latest
+    container_name: ${APP_NETWORK}_checker
+    restart: "no"
+    command: >
+      sh -c "
+      echo '========================================';
+      echo '网络检查服务启动完成';
+      echo '网络 ${APP_NETWORK} 将由 docker-compose 自动管理';
+      echo '========================================';
+      sleep 3
+      "
+    networks:
+      - app_network_temp
+
+  # MongoDB 容器（无修改，仅确保容器名变量生效）
+  mongodb:
+    image: mongo:latest
+    container_name: ${MONGO_NAME}
+    restart: unless-stopped
+    ports:
+      - "${MONGO_LOCAL_PORT}:${MONGO_PORT}" # 宿主机端口:容器内端口
+    volumes:
+      - ${DATA_PATH}:/data/db
+    environment:
+      MONGO_INITDB_ROOT_USERNAME: ${MONGO_USER}
+      MONGO_INITDB_ROOT_PASSWORD: ${MONGO_PASSWORD}
+    command: --auth
+    networks:
+      - app_network_temp
+    healthcheck:
+      test: ["CMD", "mongosh", "--eval", "db.adminCommand('ping')", "-u", "${MONGO_USER}", "-p", "${MONGO_PASSWORD}", "--quiet"]
+      interval: 60s
+      timeout: 5s
+      retries: 5
+      start_period: 60s
+    depends_on:
+      network_checker:
+        condition: service_completed_successfully
+
+  # 后端服务容器（关键：添加通信依赖的环境变量）
+  mg_server:
+    image: python:3.10-bullseye
+    container_name: ${SERVER_NAME}
+    restart: "no"
+    ports:
+      - "${SERVER_PORT}:${SERVER_PORT}"
+    volumes:
+      - ${PROJECT_PATH}:/workspace
+    working_dir: /workspace
+    environment:
+      PIP_INDEX_URL: https://pypi.corp.kuaishou.com/kuaishou/prod/+simple/
+      PIP_TRUSTED_HOST: pypi.corp.kuaishou.com
+      SERVER_HOST: ${SERVER_NAME}
+      SERVER_PORT: ${SERVER_PORT}
+      MONGO_HOST: ${MONGO_HOST}
+      MONGO_PORT: ${MONGO_PORT}
+      MONGO_USER: ${MONGO_USER}
+      MONGO_PASSWORD: ${MONGO_PASSWORD}
+    command: |
+      bash -c '
+      set -euo pipefail
+      echo "========================================"
+      echo "后端容器正在安装依赖..."
+      echo "========================================"
+      
+      echo "[$(date +"%Y-%m-%d %H:%M:%S")] 安装系统工具和编译依赖..."
+      apt-get update && apt-get install -y --no-install-recommends curl procps iputils-ping netcat vim gcc make python3-dev
+      echo "[$(date +"%Y-%m-%d %H:%M:%S")] ✓ 系统工具安装完成"
+      
+      echo "[$(date +"%Y-%m-%d %H:%M:%S")] 配置快手 PyPI 镜像..."
+      pip config set global.index-url https://pypi.corp.kuaishou.com/kuaishou/prod/+simple/
+      pip config set global.trusted-host pypi.corp.kuaishou.com
+      echo "[$(date +"%Y-%m-%d %H:%M:%S")] ✓ PyPI 镜像配置完成"
+      
+      echo "[$(date +"%Y-%m-%d %H:%M:%S")] 检查依赖文件..."
+      [ -f "requirements.txt" ] || { echo "✗ 未找到 requirements.txt！"; exit 1; }
+      [ -f "requirements_server.txt" ] || { echo "✗ 未找到 requirements_server.txt！"; exit 1; }
+      echo "[$(date +"%Y-%m-%d %H:%M:%S")] ✓ 依赖文件存在"
+      
+      echo "[$(date +"%Y-%m-%d %H:%M:%S")] 安装 requirements.txt..."
+      pip install -r requirements.txt
+      echo "[$(date +"%Y-%m-%d %H:%M:%S")] ✓ requirements.txt 安装完成"
+      
+      echo "[$(date +"%Y-%m-%d %H:%M:%S")] 安装 requirements_server.txt..."
+      pip install -r requirements_server.txt
+      echo "[$(date +"%Y-%m-%d %H:%M:%S")] ✓ requirements_server.txt 安装完成"
+      
+      echo "[$(date +"%Y-%m-%d %H:%M:%S")] 检查字体安装依赖..."
+      if [ -d "env/dependence_env" ] && [ -f "env/dependence_env/ttf.sh" ] && [ -f "env/dependence_env/SimHei.ttf" ]; then
+        cd env/dependence_env
+        echo "正在安装 matplotlib..."
+        pip install matplotlib || true
+        bash ttf.sh || true
+        cd /workspace
+      else
+        echo "⚠ 跳过字体安装（依赖文件缺失）"
+      fi
+      
+      echo "========================================"
+      echo "[$(date +"%Y-%m-%d %H:%M:%S")] 启动后端服务..."
+      echo "========================================"
+      [ -f "/workspace/src/server/MGDF_server.py" ] || { echo "✗ 未找到后端脚本 /workspace/src/server/MGDF_server.py！"; exit 1; }
+      cd /workspace/src/server
+      exec python3 MGDF_server.py 2>&1
+      '
+    depends_on:
+      mongodb:
+        condition: service_healthy
+    networks:
+      - app_network_temp
+
+  # 前端服务容器（关键：传递后端连接信息）
+  mg_client:
+    image: python:3.10-bullseye
+    container_name: ${CLIENT_NAME}
+    restart: "no"
+    ports:
+      - "${CLIENT_PORT}:${CLIENT_PORT}"
+    volumes:
+      - ${PROJECT_PATH}:/workspace
+    working_dir: /workspace
+    environment:
+      PIP_INDEX_URL: https://pypi.corp.kuaishou.com/kuaishou/prod/+simple/
+      PIP_TRUSTED_HOST: pypi.corp.kuaishou.com
+      SERVER_HOST: ${SERVER_NAME}
+      SERVER_PORT: ${SERVER_PORT}
+      CLIENT_PORT: ${CLIENT_PORT}
+      CLIENT_HOST: ${CLIENT_HOST}
+    command: |
+      bash -c '
+      set -euo pipefail
+      echo "========================================"
+      echo "前端容器正在安装依赖..."
+      echo "========================================"
+      
+      echo "[$(date +"%Y-%m-%d %H:%M:%S")] 安装系统工具和编译依赖..."
+      apt-get update && apt-get install -y --no-install-recommends curl procps iputils-ping netcat vim gcc make python3-dev
+      echo "[$(date +"%Y-%m-%d %H:%M:%S")] ✓ 系统工具安装完成"
+      
+      echo "[$(date +"%Y-%m-%d %H:%M:%S")] 配置快手 PyPI 镜像..."
+      pip config set global.index-url https://pypi.corp.kuaishou.com/kuaishou/prod/+simple/
+      pip config set global.trusted-host pypi.corp.kuaishou.com
+      echo "[$(date +"%Y-%m-%d %H:%M:%S")] ✓ PyPI 镜像配置完成"
+      
+      echo "[$(date +"%Y-%m-%d %H:%M:%S")] 检查依赖文件..."
+      [ -f "requirements.txt" ] || { echo "✗ 未找到 requirements.txt！"; exit 1; }
+      [ -f "requirements_server.txt" ] || { echo "✗ 未找到 requirements_server.txt！"; exit 1; }
+      echo "[$(date +"%Y-%m-%d %H:%M:%S")] ✓ 依赖文件存在"
+      
+      echo "[$(date +"%Y-%m-%d %H:%M:%S")] 安装 requirements.txt..."
+      pip install -r requirements.txt
+      echo "[$(date +"%Y-%m-%d %H:%M:%S")] ✓ requirements.txt 安装完成"
+      
+      echo "[$(date +"%Y-%m-%d %H:%M:%S")] 安装 requirements_server.txt..."
+      pip install -r requirements_server.txt
+      echo "[$(date +"%Y-%m-%d %H:%M:%S")] ✓ requirements_server.txt 安装完成"
+      
+      echo "[$(date +"%Y-%m-%d %H:%M:%S")] 检查字体安装依赖..."
+      if [ -d "env/dependence_env" ] && [ -f "env/dependence_env/ttf.sh" ] && [ -f "env/dependence_env/SimHei.ttf" ]; then
+        cd env/dependence_env
+        echo "正在安装 matplotlib..."
+        pip install matplotlib || true
+        bash ttf.sh || true
+        cd /workspace
+      else
+        echo "⚠ 跳过字体安装（依赖文件缺失）"
+      fi
+      
+      echo "========================================"
+      echo "[$(date +"%Y-%m-%d %H:%M:%S")] 启动前端服务ing..."
+      echo "========================================"
+      [ -f "/workspace/src/client/MGDF_client.py" ] || { echo "✗ 未找到前端脚本 /workspace/src/client/MGDF_client.py！"; exit 1; }
+      cd /workspace/src/client
+      exec python3 MGDF_client.py 2>&1
+      '
+    depends_on:
+      mg_server:
+        condition: service_started
+    networks:
+      - app_network_temp
+
+networks:
+  app_network_temp:
+    name: ${APP_NETWORK}
+    driver: bridge

@@ -1,6 +1,6 @@
-aiohttp
-python-Levenshtein
-nltk
-rouge
-datasketch
+aiohttp==3.13.2
+python-Levenshtein==0.27.3
+nltk==3.9.2
+rouge==1.0.1
+datasketch==1.6.5
 openai==1.78.1
