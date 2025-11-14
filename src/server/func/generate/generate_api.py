@@ -7,6 +7,25 @@ from pydantic import BaseModel
 from .data_gen.run_datagen import run_datagen
 from dataclasses import dataclass, asdict
 
+from .data_gen.dbOperation import GenDBOperator
+import logging, uuid, redis, json, time
+
+REDIS_QUEUE_KEY = "datagen:task_queue"
+REDIS_HOST = "my-redis"  # Redis容器的名称（Docker网络内），例如你启动时的--name参数值
+REDIS_PORT = 6379        # Redis容器内部端口（默认6379，与启动时一致）
+REDIS_PASSWORD = None    # 若Redis设置了密码，填写实际密码（如"123456"），否则为None
+# 连接同一网络内的Redis容器
+redis_client = redis.StrictRedis(
+    host='my-redis',  # 必须是Redis容器的名称（而非localhost或IP）
+    port=6379,        # Redis容器的内部端口（默认6379，与启动时一致）
+    db=0,             # 数据库编号（默认0）
+    decode_responses=True,  # 自动解码为字符串
+    # 如果Redis设置了密码，需添加：
+    # password='你的Redis密码'
+)
+
+logger = logging.getLogger(__name__)
+
 router_generate = APIRouter()
 
 class GenConfigFSG(BaseModel):
@@ -59,14 +78,84 @@ class UserGenRequest(BaseModel):
 @router_generate.post("/standard-api/generate/")
 async def generate_data(gen_config:UserGenRequest, background_tasks: BackgroundTasks):
     '''
-    功能简介：进行生成操作。生成数据再数据库中不在返回值中，需要另外请求。\n
-    备注：message中存储了生成的日志状态，为空表示生成正常进行。非空表示出现错误，可以通过message字段知道部分错误原因。data域永远返回空字符串。
+    功能简介：进行生成操作。生成数据在数据库中不在返回值中，需要另外请求。\n
+    备注：message中存储了生成的日志状态，为空表示生成正常进行。非空表示出现错误，可以通过message字段知道部分错误原因。data域返回任务ID。
     '''
     try:
-        gen_status = run_datagen(gen_config, background_tasks)
-        return gen_status
-    except:
-        return {'code':500, 'data':'', 'message':'数据生成失败'}
+        try:
+            # 直接实例化 GenDBOperator（父类会自动关联全局 db = get_db()）
+            gen_db_operator = GenDBOperator(
+                user_name = gen_config.user_name,
+                template_name = gen_config.generation.template_name,
+                seed_name = gen_config.generation.seed_name,
+                generate_filename = gen_config.generation.generate_filename
+            )
+        except Exception as e:
+            logger.error(f"❌ 构造 GenDBOperator 实例失败: {str(e)}")
+            return {'code': 500, 'data': '', 'message': f'初始化数据库操作实例失败: {str(e)}'}
+        
+        # 1. 立即写数据库，设置状态为 ready（任务已提交但未开始执行）
+        try:
+            gen_db_operator.db_status_set("status", "ready")
+            logger.info(f"✅ 用户 {gen_config.user_name} 的状态已设置为 ready")
+        except Exception as e:
+            logger.error(f"❌ 用户 {gen_config.user_name} 写数据库失败: {str(e)}")
+            return {'code': 500, 'data': '', 'message': f'数据库状态初始化失败: {str(e)}'}
+        
+        # 2. 直接将任务推入 Redis 队列
+        try:
+            task_id = str(uuid.uuid4())
+            task = {
+                "task_id": task_id,
+                "gen_config": gen_config.dict(),
+                "user_name": gen_config.user_name,
+                "create_time": time.time()
+            }
+            
+            # 推入 Redis 队列
+            # 使用 redis_client.lpush，以json格式，而不是对象，将任务推入队列
+            result = redis_client.lpush(REDIS_QUEUE_KEY, json.dumps(task))
+            logger.info(f"✅ 任务已入队: {task_id}, 队列长度: {result}")
+            
+            return {'code': 200, 'data': task_id, 'message': 'OK'}
+            
+        except redis.exceptions.ConnectionError as e:
+            # Redis 连接失败，恢复数据库状态
+            logger.error(f"❌ Redis 连接失败: {str(e)}")
+            try:
+                gen_db_operator.db_status_set("status", "finish")
+            except:
+                pass
+            return {'code': 503, 'data': '', 'message': 'Redis队列服务连接失败，请确保Redis已启动'}
+        except Exception as e:
+            # 入队失败，恢复数据库状态
+            logger.error(f"❌ 任务入队失败: {str(e)}")
+            try:
+                gen_db_operator.db_status_set("status", "finish")
+            except:
+                pass
+            return {'code': 500, 'data': '', 'message': f'任务入队失败: {str(e)}'}
+            
+    except Exception as e:
+        # 其他异常，恢复数据库状态
+        logger.error(f"❌ 数据生成任务处理失败: {str(e)}")
+        try:
+            gen_db_operator.db_status_set("status", "finish")
+        except:
+            pass
+        return {'code': 500, 'data': '', 'message': f'数据生成任务处理失败: {str(e)}'}
+
+# @router_generate.post("/standard-api/generate/")
+# async def generate_data(gen_config:UserGenRequest, background_tasks: BackgroundTasks):
+#     '''
+#     功能简介：进行生成操作。生成数据再数据库中不在返回值中，需要另外请求。\n
+#     备注：message中存储了生成的日志状态，为空表示生成正常进行。非空表示出现错误，可以通过message字段知道部分错误原因。data域永远返回空字符串。
+#     '''
+#     try:
+#         gen_status = run_datagen(gen_config, background_tasks)
+#         return gen_status
+#     except:
+#         return {'code':500, 'data':'', 'message':'数据生成失败'}
 
 # TODO 待删除
 @router_generate.get("/monitor/generate/content/")

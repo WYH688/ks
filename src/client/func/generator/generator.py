@@ -40,6 +40,54 @@ def generate_data(component_data):
     yield from response
 
 # 生成控制---创建生成任务和监控窗口---核心函数
+# def gr_generate(request_config):
+#     """
+#     功能简介：实现生成功能API的调用。
+#     1. 实现增量数据请求，增加数据性能(v24.6.4)
+#     """
+#     user_name, filename, session_flag = request_config['user_name'], request_config['generation']['generate_filename'], request_config['session_flag']
+#     gr.Info('[ Status ] 准备开启生成任务... ')
+#     yield gr.update(visible=False), gr.update(visible=False), get_logs(user_name)
+
+#     # 开启生成任务
+#     # import ipdb; ipdb.set_trace()
+#     url_generate = URL + f'standard-api/generate/'
+#     response = requests.post(url_generate, json=request_config)
+#     if response.json()['code'] != 200: return 
+
+#     # def post_request(url, data):
+#     #     return requests.post(url, json=data)
+#     # generate_threading = threading.Thread(target=post_request, args=(url_generate, request_config))
+#     # generate_threading.start()
+#     # time.sleep(10)
+
+#     # gr.Info('[ Status ] 开启生成任务... ')
+#     _, _, generation_status = get_gen_status(user_name)
+#     # 数据缓存
+#     session_flag['generation_window'] = True
+#     cache_response_content = WindowData(200)
+#     while watchdogs(user_name) and session_flag['generation_window']:
+#         _, _, generation_status = get_gen_status(user_name)
+#         # 状态保险丝：防止后端死掉后状态未改变(10s数据状态未改变，强制反转abort和status)
+#         # 增量数据请求
+#         response_content = api_get_argu_data(user_name, 'generation', filename, cache_response_content.total, 'type', 'generated_data')
+#         if response_content['code'] != 200: break
+#         # 数据累积
+#         cache_response_content.add_data(response_content['data'])
+#         yield update_process_bar(generation_status), gr.update(value=cache_response_content.data, visible=True), get_logs(user_name)
+#         time.sleep(2)
+#         if generation_status['status'] == 'finish':break
+#     if generation_status['err_code'] != '':
+#         gr.Warning('[ 失败 ] '+ generation_status['err_code'])
+
+#     _, _, generation_status = get_gen_status(user_name)
+#     response_content = api_get_argu_data(user_name, 'generation', filename, cache_response_content.total, 'type', 'generated_data')
+#     if response_content['code'] != 200: response_content['data'] = []
+#     cache_response_content.add_data(response_content['data'])
+#     yield update_process_bar(generation_status, visible=session_flag['generation_window']), gr.update(value=cache_response_content.data, visible=session_flag['generation_window']), get_logs(user_name)
+
+# wyh
+# 生成控制---创建生成任务和监控窗口---核心函数
 def gr_generate(request_config):
     """
     功能简介：实现生成功能API的调用。
@@ -55,17 +103,26 @@ def gr_generate(request_config):
     response = requests.post(url_generate, json=request_config)
     if response.json()['code'] != 200: return 
 
-    # def post_request(url, data):
-    #     return requests.post(url, json=data)
-    # generate_threading = threading.Thread(target=post_request, args=(url_generate, request_config))
-    # generate_threading.start()
-    # time.sleep(10)
-
-    # gr.Info('[ Status ] 开启生成任务... ')
-    _, _, generation_status = get_gen_status(user_name)
+    # post请求后，等待一小段时间，确保队列服务已经更新数据库状态
+    time.sleep(0.5)
+    
+    # 检查任务状态：如果是 ready 说明任务在队列中等待，前端直接关闭窗口
+    gen_status, _, generation_status = get_gen_status(user_name)
+    
+    if gen_status == "ready":
+        # 任务已提交到队列，但还未开始执行（在队列中排队）
+        gr.Info('[ Status ] 任务已提交到队列，等待执行中...')
+        api_logs_write(user_name, f'[{__name__}] 任务已提交到队列，状态: {gen_status}，前端监控窗口关闭')
+        # 关闭监控窗口，不进入循环
+        session_flag['generation_window'] = False
+        yield gr.update(visible=False), gr.update(visible=False), get_logs(user_name)
+        return
+    
     # 数据缓存
     session_flag['generation_window'] = True
     cache_response_content = WindowData(200)
+    
+    # wyh: session_flag是用户会话中的状态控制字典，当用户关闭窗口时，session_flag['generation_window']置为False，从而终止下面的循环。前端有操作，会更新下面的session_flag
     while watchdogs(user_name) and session_flag['generation_window']:
         _, _, generation_status = get_gen_status(user_name)
         # 状态保险丝：防止后端死掉后状态未改变(10s数据状态未改变，强制反转abort和status)
@@ -85,7 +142,6 @@ def gr_generate(request_config):
     if response_content['code'] != 200: response_content['data'] = []
     cache_response_content.add_data(response_content['data'])
     yield update_process_bar(generation_status, visible=session_flag['generation_window']), gr.update(value=cache_response_content.data, visible=session_flag['generation_window']), get_logs(user_name)
-
 # 生成控制---断点续连
 def gr_generate_continue(user_name, session_flag):
     """
