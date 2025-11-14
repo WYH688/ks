@@ -1,0 +1,3 @@
+Looking in indexes: https://pypi.corp.kuaishou.com/kuaishou/prod/+simple/
+Requirement already satisfied: redis in /usr/local/lib/python3.10/site-packages (7.0.1)
+Requirement already satisfied: async-timeout>=4.0.3 in /usr/local/lib/python3.10/site-packages (from redis) (5.0.1)
