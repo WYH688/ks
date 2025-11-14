@@ -10,19 +10,24 @@ from dataclasses import dataclass, asdict
 from .data_gen.dbOperation import GenDBOperator
 import logging, uuid, redis, json, time
 
-REDIS_QUEUE_KEY = "datagen:task_queue"
-REDIS_HOST = "my-redis"  # Redis容器的名称（Docker网络内），例如你启动时的--name参数值
-REDIS_PORT = 6379        # Redis容器内部端口（默认6379，与启动时一致）
-REDIS_PASSWORD = None    # 若Redis设置了密码，填写实际密码（如"123456"），否则为None
+# Redis 服务配置
+REDIS_HOST = os.getenv("REDIS_HOST", "redis")
+REDIS_PORT = int(os.getenv("REDIS_PORT", 6379))
+REDIS_PASSWORD = os.getenv("REDIS_PASSWORD", "redis123") 
+# 队列名字 datagen:task_queue
+REDIS_QUEUE_KEY = os.getenv("REDIS_QUEUE_KEY", "datagen:task_queue")
+
 # 连接同一网络内的Redis容器
 redis_client = redis.StrictRedis(
-    host='my-redis',  # 必须是Redis容器的名称（而非localhost或IP）
-    port=6379,        # Redis容器的内部端口（默认6379，与启动时一致）
+    host=REDIS_HOST,  # 必须是Redis容器的名称（而非localhost或IP）
+    port=REDIS_PORT,        # Redis容器的内部端口（默认6379，与启动时一致）
     db=0,             # 数据库编号（默认0）
     decode_responses=True,  # 自动解码为字符串
     # 如果Redis设置了密码，需添加：
     # password='你的Redis密码'
+    password=REDIS_PASSWORD
 )
+
 
 logger = logging.getLogger(__name__)
 

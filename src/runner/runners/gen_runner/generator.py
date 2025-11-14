@@ -99,7 +99,7 @@ class BatchGenerator(Generator):
             queries.append(query)
         return queries
 
-    def batch_gen_samples_multithread(self, num_samples, generate_fault_tolerance, thread_num, sleep_time, extra_BA, background_tasks):
+    def batch_gen_samples_multithread(self, num_samples, generate_fault_tolerance, thread_num, sleep_time, extra_BA):
         '''
         批量数据生成主逻辑
         数据预处理 --> 多线程生成 -> 结果后处理
@@ -109,7 +109,7 @@ class BatchGenerator(Generator):
         try:
             template = self.template[extra_BA.BA_template_map]
         except:
-            logger.warning('[ Warning ] [{__name__}]模板缺少{extra_BA.BA_template_map}字段')
+            logger.warning(f'[ Warning ] [{__name__}]模板缺少{extra_BA.BA_template_map}字段')
             self.gendboperator.db_logs_write(f'[ Warning ] [{__name__}]模板缺少{extra_BA.BA_template_map}字段')
             return {'code': 421, 'data':'', 'message':f'模板缺少{extra_BA.BA_template_map}字段'}
 

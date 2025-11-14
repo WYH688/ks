@@ -95,6 +95,7 @@ def gr_generate(request_config):
     if response_content['code'] != 200: response_content['data'] = []
     cache_response_content.add_data(response_content['data'])
     yield update_process_bar(generation_status, visible=session_flag['generation_window']), gr.update(value=cache_response_content.data, visible=session_flag['generation_window']), get_logs(user_name)
+
 # 生成控制---断点续连
 def gr_generate_continue(user_name, session_flag):
     """

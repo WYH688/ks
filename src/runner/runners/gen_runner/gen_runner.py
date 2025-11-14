@@ -25,7 +25,7 @@ def check_params(gen_args, gendboperator):
         return Generator.err_map["-1"]
     return True
 
-def run_datagen(args_user, background_tasks):
+def run_datagen(args_user):
     """
     功能简介：数据生成函数。
     构建模型客户端->构建数据库操作客户端->构建生成器->开始生成
@@ -47,7 +47,7 @@ def run_datagen(args_user, background_tasks):
 
     # 2. 开启任务
     generator = BatchGenerator(user_name, gen_args, models_config_item, gendboperator, client)
-    gen_status = generator.batch_gen_samples_multithread(gen_args.generate_number, gen_args.generate_fault_tolerance, models_config_item['thread_num'], models_config_item['sleep_time'], gen_args.extra.BA, background_tasks)
+    gen_status = generator.batch_gen_samples_multithread(gen_args.generate_number, gen_args.generate_fault_tolerance, models_config_item['thread_num'], models_config_item['sleep_time'], gen_args.extra.BA)
 
     return gen_status, gendboperator
 

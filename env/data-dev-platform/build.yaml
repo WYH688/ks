@@ -1,20 +1,4 @@
 services:
-  # 定义一个辅助容器，用于网络检测服务（无修改）
-  network_checker:
-    image: alpine:latest
-    container_name: ${APP_NETWORK}_checker
-    restart: "no"
-    command: >
-      sh -c "
-      echo '========================================';
-      echo '网络检查服务启动完成';
-      echo '网络 ${APP_NETWORK} 将由 docker-compose 自动管理';
-      echo '========================================';
-      sleep 3
-      "
-    networks:
-      - app_network_temp
-
   # MongoDB 容器（无修改，仅确保容器名变量生效）
   mongodb:
     image: mongo:latest
@@ -36,9 +20,6 @@ services:
       timeout: 5s
       retries: 5
       start_period: 60s
-    depends_on:
-      network_checker:
-        condition: service_completed_successfully
 
   # 后端服务容器（关键：添加通信依赖的环境变量）
   mg_server:
@@ -59,6 +40,10 @@ services:
       MONGO_PORT: ${MONGO_PORT}
       MONGO_USER: ${MONGO_USER}
       MONGO_PASSWORD: ${MONGO_PASSWORD}
+      REDIS_HOST: ${REDIS_HOST}
+      REDIS_PORT: ${REDIS_PORT}
+      REDIS_PASSWORD: ${REDIS_PASSWORD}
+      REDIS_QUEUE_KEY: ${REDIS_QUEUE_KEY}
     command: |
       bash -c '
       set -euo pipefail
@@ -87,6 +72,10 @@ services:
       echo "[$(date +"%Y-%m-%d %H:%M:%S")] 安装 requirements_server.txt..."
       pip install -r requirements_server.txt
       echo "[$(date +"%Y-%m-%d %H:%M:%S")] ✓ requirements_server.txt 安装完成"
+      
+      echo "[$(date +"%Y-%m-%d %H:%M:%S")] 安装 Redis 依赖..."
+      pip install redis>=5.0.0
+      echo "[$(date +"%Y-%m-%d %H:%M:%S")] ✓ Redis 依赖安装完成"
       
       echo "[$(date +"%Y-%m-%d %H:%M:%S")] 检查字体安装依赖..."
       if [ -d "env/dependence_env" ] && [ -f "env/dependence_env/ttf.sh" ] && [ -f "env/dependence_env/SimHei.ttf" ]; then
@@ -174,6 +163,81 @@ services:
     depends_on:
       mg_server:
         condition: service_started
+    networks:
+      - app_network_temp
+
+  # Redis 服务 - 用于任务队列
+  redis:
+    image: redis:7-alpine
+    container_name: ${REDIS_NAME}
+    restart: unless-stopped
+    ports:
+      - "6379:6379"
+    command: redis-server --requirepass ${REDIS_PASSWORD}
+    networks:
+      - app_network_temp
+    healthcheck:
+      test: ["CMD", "redis-cli", "-a", "${REDIS_PASSWORD}", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+  
+  # Worker 消费者实例1,这里就启动一个，如果压力大，可以请求多个
+  # 但是如果把后面的API请求在这里改成异步的方式，就不需要启动多个Worker实例了
+  queue_worker:
+    image: python:3.10-bullseye
+    container_name: ${WORKER_NAME}
+    restart: "no"
+    volumes:
+      - ${PROJECT_PATH}:/workspace
+    working_dir: /workspace
+    environment:
+      PIP_INDEX_URL: https://pypi.corp.kuaishou.com/kuaishou/prod/+simple/
+      PIP_TRUSTED_HOST: pypi.corp.kuaishou.com
+      REDIS_HOST: ${REDIS_HOST}
+      REDIS_PORT: ${REDIS_PORT}
+      REDIS_PASSWORD: ${REDIS_PASSWORD}
+      REDIS_QUEUE_KEY: ${REDIS_QUEUE_KEY}
+      REDIS_PROCESSING_KEY: ${REDIS_PROCESSING_KEY}
+      REDIS_DEAD_KEY: ${REDIS_DEAD_KEY}
+      NUM_WORKERS: ${NUM_WORKERS}
+      MONGO_HOST: ${MONGO_HOST}
+      MONGO_PORT: ${MONGO_PORT}
+      MONGO_USER: ${MONGO_USER}
+      MONGO_PASSWORD: ${MONGO_PASSWORD}
+    command: |
+      bash -c '
+      set -euo pipefail
+      echo "========================================"
+      echo "Worker 实例1 容器正在安装依赖..."
+      echo "========================================"
+      
+      echo "[$(date +"%Y-%m-%d %H:%M:%S")] 安装系统工具..."
+      apt-get update && apt-get install -y --no-install-recommends curl procps iputils-ping netcat vim gcc make python3-dev redis-tools
+      echo "[$(date +"%Y-%m-%d %H:%M:%S")] ✓ 系统工具安装完成"
+      
+      echo "[$(date +"%Y-%m-%d %H:%M:%S")] 配置快手 PyPI 镜像..."
+      pip config set global.index-url https://pypi.corp.kuaishou.com/kuaishou/prod/+simple/
+      pip config set global.trusted-host pypi.corp.kuaishou.com
+      echo "[$(date +"%Y-%m-%d %H:%M:%S")] ✓ PyPI 镜像配置完成"
+      
+      echo "[$(date +"%Y-%m-%d %H:%M:%S")] 安装 Python 依赖..."
+      pip install -r requirements.txt
+      pip install -r requirements_server.txt
+      echo "[$(date +"%Y-%m-%d %H:%M:%S")] ✓ Python 依赖安装完成"
+      
+      echo "========================================"
+      echo "[$(date +"%Y-%m-%d %H:%M:%S")] 启动 Worker 实例1（${NUM_WORKERS}个线程）..."
+      echo "========================================"
+      [ -f "/workspace/src/runner/queue_server_test.py" ] || { echo "✗ 未找到 queue_server_test.py！"; exit 1; }
+      cd /workspace/src/runner
+      exec python3 queue_server_test.py 2>&1
+      '
+    depends_on:
+      redis:
+        condition: service_healthy
+      mongodb:
+        condition: service_healthy
     networks:
       - app_network_temp
 

@@ -4,7 +4,7 @@ import os
 REDIS_HOST = os.getenv("REDIS_HOST", "my-redis")
 REDIS_PORT = int(os.getenv("REDIS_PORT", 6379))
 NUM_WORKERS = int(os.getenv("NUM_WORKERS", 10))
-# REDIS_PASSWORD = os.getenv("REDIS_PASSWORD", "redis123")  # 密码（可选）
+REDIS_PASSWORD = os.getenv("REDIS_PASSWORD", "redis123")  # 密码（可选）
 
 REDIS_QUEUE_KEY = os.getenv("REDIS_QUEUE_KEY", "datagen:task_queue")
 REDIS_PROCESSING_KEY = os.getenv("REDIS_PROCESSING_KEY", "datagen:processing_queue")
