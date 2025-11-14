@@ -1,8 +1,10 @@
-import requests, time, os, json, time
+import requests, time, os, json, logging
 import gradio as gr
 from conf.userconf import URL, PAGE_LIMIT
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
+
+logger = logging.getLogger(__name__)
 
 def deprecated_info(old_name, new_name, deadline=''):
     print(f"[ Deprecated ] 函数{old_name}将在后期被删除，请使用新函数{new_name}替代! 最后期限：{deadline}")
@@ -48,6 +50,7 @@ def api_read_page(user_name, tab, file_name, page=1, filedname=None, filedvalue=
     sub_type = filedvalue if filedname == 'type' else ''
     url = URL + f"standard-api/read/page/?user_name={user_name}&db_type={tab}&name={file_name}&page={page}&filedname={filedname}&filedvalue={filedvalue}&limit={limit}&sub_type={sub_type}"
     response = requests.get(url)
+    logger.info(f"url:{response}")
     return api_reformat(response, '数据页读取请求[standard-api/read/page]失败')
 
 # 升级版删除API

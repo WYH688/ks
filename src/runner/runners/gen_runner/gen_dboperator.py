@@ -7,8 +7,12 @@ from data_model import DBOperator, GENERATION_STATUS
 db = get_db()
 logger = logging.getLogger(__name__)
 
-
+# 为什么种子文件一定要单独使用一个数据域？为什么不能够使用通用上传的数据集？
 def get_search_condition(name, filedname, filedvalue):
+    '''
+    功能简介：根据name、filedname、filedvalue构建搜索条件
+    备注：1. 当filedname或filedvalue为None或"None"时，search_condition只包含name字段
+    '''
     # 兼容filedname和filedvalue参数
     filedname = None if filedname == "None" else filedname 
     filedvalue = None if filedvalue == "None" else filedvalue 
@@ -82,16 +86,134 @@ class GenDBOperator(DBOperator):
             self.db_status_set('abort', '1')
             return None
 
+    def db_get_seed_count(self):
+        """
+        优化：直接读取元信息中的total_nums（种子总条数）
+        从 user_name.generation 集合中，type=seed且name=seed_name的文档中获取total_nums
+        """
+        if not self.seed_name:
+            logger.warning(f"[GenDBOperator] 用户{self.user_name}的seed_name为空，无法获取种子总数")
+            return 0
+        
+        try:
+            # 1. 查询种子的元文档（type=seed，name=seed_name）
+            generation_col = self.db[self.user_name]['generation']
+            search_condition = {
+                'name': self.seed_name,
+                'type': 'seed'  # 明确匹配type=seed的文档
+            }
+            # 只需要返回total_nums字段，排除其他字段（提升查询效率）
+            meta_doc = generation_col.find_one(
+                search_condition,
+                {'_id': 0, 'total_nums': 1}  # 只取total_nums
+            )
+
+            # 2. 处理查询结果
+            if not meta_doc:
+                logger.warning(f"[GenDBOperator] 用户{self.user_name}未找到种子元文档（name={self.seed_name}, type=seed）")
+                return 0
+            
+            # 3. 提取total_nums（确保是整数，默认-1）
+            total_nums = meta_doc.get('total_nums', -1)
+            if not isinstance(total_nums, int) or total_nums < 0:
+                logger.warning(f"[GenDBOperator] 种子元文档的total_nums异常（值={total_nums}），使用默认值0")
+                total_nums = 0
+
+            logger.info(f"[GenDBOperator] 从元信息读取种子总数：{total_nums}（user={self.user_name}, seed={self.seed_name}）")
+            return total_nums
+        
+        except Exception as e:
+            logger.error(f"[GenDBOperator] 获取种子总数失败：{e}", exc_info=True)
+            return 0
+
+
     def db_get_seed(self, limit=0):
         '''
         version: 24.5.13
         功能简介：读取种子文件中的内容，添加大数据读取。
         '''
         if self.seed_name:
-            return get_content(self.user_name, 'generation', self.seed_name, self.db, 'type', 'seed', limit)
+            return get_content(self.user_name, 'dataset_info', self.seed_name, self.db, limit=limit)
         else:
             self.db_status_set('abort', '1')
             return None
+    
+    def db_get_seed_batch(self, skip=0, limit=0):
+        """
+        分批读取种子数据（兼容普通存储和大数据存储）
+        :param skip: 跳过的条数（从0开始，默认0）
+        :param limit: 每批读取的最大条数（0表示读取从skip到末尾的所有数据）
+        :return: 当前批次的种子数据列表（单条数据格式与原db_get_seed返回一致）
+        """
+        if not self.seed_name:
+            logger.warning(f"[GenDBOperator] 用户{self.user_name}的seed_name为空，无法读取种子批次")
+            return []
+        
+        try:
+            # 1. 获取种子的元文档（包含存储类型和内容位置）
+            generation_col = self.db[self.user_name]['generation']
+            search_condition = {
+                'name': self.seed_name,
+                'type': 'seed'  # 明确匹配type=seed的元文档
+            }
+            # 只获取必要的字段：is_large（存储类型）、content（内容位置）
+            meta_doc = generation_col.find_one(
+                search_condition,
+                {'_id': 0, 'is_large': 1, 'content': 1}
+            )
+            
+            if not meta_doc:
+                logger.warning(f"[GenDBOperator] 未找到种子元文档（user={self.user_name}, seed={self.seed_name}, type=seed）")
+                return []
+            
+            # 2. 解析存储类型和内容位置
+            is_large = meta_doc.get('is_large', False)
+            content_key = meta_doc.get('content', '')  # 普通存储：content是列表；大数据存储：content是集合名
+            current_batch = []  # 存储当前批次的结果
+            
+            # 3. 处理limit=0的情况（读取从skip到末尾的所有数据）
+            #   先获取总条数，避免普通存储时切片越界
+            total_nums = self.db_get_seed_count()  # 复用之前的方法获取总条数
+            if limit <= 0:
+                limit = max(0, total_nums - skip)  # 总条数 - 已跳过 = 剩余需读取的条数
+            
+            # 4. 按存储类型分批读取
+            if is_large:
+                # 大数据存储：种子数据在 username.large.seed.[content_key] 集合中
+                # 对应get_content中"large_collection = db[user_name]['large'][sub_type][result['content']]"（sub_type=seed）
+                large_col = self.db[self.user_name]['large']['seed'][content_key]
+                
+                # 分页查询：跳过skip条，最多取limit条，只返回content字段
+                cursor = large_col.find(
+                    {},  # 无查询条件（取所有数据）
+                    {'_id': 0, 'content': 1}  # 只保留content字段，排除_id
+                ).skip(skip).limit(limit)
+                
+                # 提取content字段组成列表（与普通存储格式对齐）
+                current_batch = [doc['content'] for doc in cursor]
+            
+            else:
+                # 普通存储：种子数据在元文档的content列表中
+                full_content = meta_doc.get('content', [])  # 普通存储的种子列表
+                
+                # 计算切片范围（避免越界）
+                start = max(0, skip)
+                end = start + limit
+                current_batch = full_content[start:end]  # 切片获取当前批次
+            
+            logger.info(
+                f"[GenDBOperator] 种子批次读取完成（user={self.user_name}, seed={self.seed_name}, "
+                f"skip={skip}, limit={limit}, 实际条数={len(current_batch)}）"
+            )
+            return current_batch
+        
+        except Exception as e:
+            logger.error(
+                f"[GenDBOperator] 种子批次读取失败（user={self.user_name}, seed={self.seed_name}, "
+                f"skip={skip}, limit={limit}）：{e}",
+                exc_info=True
+            )
+            return []
 
     def db_set_generated(self, is_large=False):
         '''

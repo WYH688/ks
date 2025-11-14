@@ -18,8 +18,7 @@ GENERATION_SEED_LIMIT=100000
 # GENERATION_SEED_LIMIT=100000
 GENERATION_LARGE_STD=5000
 
-GENERATE_METHOD=['请选择', 'FewShotGenerator', 'BatchGenerator']
-# GENERATE_METHOD=['请选择', 'FewShotGenerator', 'BatchGenerator', 'ImitateGenerator', 'AbilityDirectGenerator']
+GENERATE_METHOD=['BatchGenerator', 'FewShotGenerator']
 PREPROCESS_METHOD=['请选择', 'pdf2markdown']
 # SEARCH_METHOD=['请选择', 'keysearch']
 SEARCH_METHOD_NEW=['请选择', 'key_search', 'regex_search', 'similar_search', 'cluster_search']

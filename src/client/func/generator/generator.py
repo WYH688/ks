@@ -39,53 +39,6 @@ def generate_data(component_data):
 
     yield from response
 
-# 生成控制---创建生成任务和监控窗口---核心函数
-# def gr_generate(request_config):
-#     """
-#     功能简介：实现生成功能API的调用。
-#     1. 实现增量数据请求，增加数据性能(v24.6.4)
-#     """
-#     user_name, filename, session_flag = request_config['user_name'], request_config['generation']['generate_filename'], request_config['session_flag']
-#     gr.Info('[ Status ] 准备开启生成任务... ')
-#     yield gr.update(visible=False), gr.update(visible=False), get_logs(user_name)
-
-#     # 开启生成任务
-#     # import ipdb; ipdb.set_trace()
-#     url_generate = URL + f'standard-api/generate/'
-#     response = requests.post(url_generate, json=request_config)
-#     if response.json()['code'] != 200: return 
-
-#     # def post_request(url, data):
-#     #     return requests.post(url, json=data)
-#     # generate_threading = threading.Thread(target=post_request, args=(url_generate, request_config))
-#     # generate_threading.start()
-#     # time.sleep(10)
-
-#     # gr.Info('[ Status ] 开启生成任务... ')
-#     _, _, generation_status = get_gen_status(user_name)
-#     # 数据缓存
-#     session_flag['generation_window'] = True
-#     cache_response_content = WindowData(200)
-#     while watchdogs(user_name) and session_flag['generation_window']:
-#         _, _, generation_status = get_gen_status(user_name)
-#         # 状态保险丝：防止后端死掉后状态未改变(10s数据状态未改变，强制反转abort和status)
-#         # 增量数据请求
-#         response_content = api_get_argu_data(user_name, 'generation', filename, cache_response_content.total, 'type', 'generated_data')
-#         if response_content['code'] != 200: break
-#         # 数据累积
-#         cache_response_content.add_data(response_content['data'])
-#         yield update_process_bar(generation_status), gr.update(value=cache_response_content.data, visible=True), get_logs(user_name)
-#         time.sleep(2)
-#         if generation_status['status'] == 'finish':break
-#     if generation_status['err_code'] != '':
-#         gr.Warning('[ 失败 ] '+ generation_status['err_code'])
-
-#     _, _, generation_status = get_gen_status(user_name)
-#     response_content = api_get_argu_data(user_name, 'generation', filename, cache_response_content.total, 'type', 'generated_data')
-#     if response_content['code'] != 200: response_content['data'] = []
-#     cache_response_content.add_data(response_content['data'])
-#     yield update_process_bar(generation_status, visible=session_flag['generation_window']), gr.update(value=cache_response_content.data, visible=session_flag['generation_window']), get_logs(user_name)
-
 # wyh
 # 生成控制---创建生成任务和监控窗口---核心函数
 def gr_generate(request_config):
@@ -253,7 +206,7 @@ def gr_generate_ba_query(user_name, template_name, seed_name, BA_template_map, B
     if not response_checker(response): return None
     template_content = response['data']
     # 默认只读取2000条
-    response = api_read(user_name, 'generation', seed_name, 'type', 'seed')
+    response = api_read(user_name, 'dataset_info', seed_name, limit=1)
     if not response_checker(response): return None
 
     seed_content = response['data']
@@ -465,11 +418,11 @@ def fsg_typ_select(fsg_typ):
     else:
         return gr.update(visible=False), gr.update(visible=True)
 
-def fsg_PR_flush(user_name, seed_name, filename, filevalue):
+def fsg_PR_flush(user_name, seed_name):
     '''
     功能简介：刷新生成时，额外参数的种子字段的值。包括fewshot和batch。
     '''
-    response = api_read(user_name, 'generation', seed_name, filename, filevalue)
+    response = api_read(user_name, 'dataset_info', seed_name)
     if not response_checker(response): return [gr.update()]*3
     # from ipdb import set_trace
     # set_trace()
@@ -512,7 +465,7 @@ def generation_get_filed_list(user_name, tab, filedname, filedvalue, origin_file
     return gr.update(choices=content_list, value=None)
 
 # 删除
-def delete_data(user_name, tab, file_name, filedname, filedvalue, sub_type=''):
+def delete_data(user_name, tab, file_name=None, filedname=None, filedvalue=None, sub_type=''):
 
     if file_name in ['', [], None]:
         gr.Warning('【删除失败】没有选择数据名')
@@ -520,7 +473,10 @@ def delete_data(user_name, tab, file_name, filedname, filedvalue, sub_type=''):
         return 
 
     sub_type = filedvalue if filedvalue else ''
-    response = api_delete(user_name, tab, file_name, filedname, filedvalue, sub_type)
+    if filedvalue == 'template':
+        response = api_delete(user_name, tab, file_name, filedname, filedvalue, sub_type)
+    else:
+        response = api_delete(user_name, 'dataset_info', file_name)
     if "err_code" not in response:
         gr.Info(f'【删除成功】{file_name}数据集已删除')
         api_logs_write(user_name, f'[{__name__}] 【删除成功】{file_name}数据集已删除')

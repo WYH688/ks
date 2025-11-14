@@ -1,4 +1,4 @@
-import pickle, sys, json
+import pickle, sys, json, logging
 from fastapi import APIRouter, Depends
 from dependencies import get_db, deprecated_info, PAGE_LIMIT
 from pydantic import BaseModel
@@ -6,6 +6,7 @@ from typing import Union, Optional
 # from pympler import asizeof
 from func.utils import get_search_condition
 
+logger = logging.getLogger(__name__)
 router_store = APIRouter()
 
 class DBData(BaseModel):
@@ -159,6 +160,7 @@ def data_read_page(user_name: str, db_type: str, name: str, page: int, limit: in
         skip_nums = (page - 1) * limit
         user_collection = db[user_name][db_type]
         result = user_collection.find_one({'name': name}, {'_id':0})
+        logger.info(result)
         if result:
             if result.get('is_large', False):  # 如果is_large字段为True
                 if not sub_type and filedname == 'type':

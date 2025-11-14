@@ -1,9 +1,9 @@
-import os, json
 import gradio as gr
 from typing import TYPE_CHECKING, Any, Dict, Tuple
 from apiweb import api_read_page, api_get_meta_std
 from common import response_checker
 import math
+
 if TYPE_CHECKING:
     from gradio.components import Component
 
@@ -112,11 +112,17 @@ class PreWindow:
             else:
                 new_data = deal_path(data)
             return new_data
-        response = api_read_page(user_name, self.tab, dataset_name, page_index, limit=self.PAGE_SIZE, filedname='type', filedvalue=self.typ)
+        if self.tab == 'generation' and self.typ == 'template':
+            response = api_read_page(user_name, self.tab, dataset_name, page_index, limit=self.PAGE_SIZE, filedname='type', filedvalue=self.typ)
+        else:
+            response = api_read_page(user_name, "dataset_info", dataset_name, page_index, limit=self.PAGE_SIZE)
         if not response_checker(response): return 0, [], gr.update()
         data = response['data']
 
-        response = api_get_meta_std(user_name, self.tab, dataset_name)
+        if self.tab == 'generation' and self.typ == 'template':
+            response = api_get_meta_std(user_name, self.tab, dataset_name)
+        else:
+            response = api_get_meta_std(user_name, "dataset_info", dataset_name)
         if not response_checker(response): return 0, [], gr.update()
         total_nums = response['data'].get('total_nums', 0)//self.PAGE_SIZE
         if isinstance(data, list):

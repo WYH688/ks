@@ -101,13 +101,14 @@ def callback_init_datamanager():
     # 模块外部影响：回归组件
     # regresstest_collection_name = manager.get_elem_by_name('regresstest.collection_name')
     analysis_collection_name = manager.get_elem_by_name('analysis.analysis_collection_name')
+    generation_collection_name = manager.get_elem_by_name('generation.seed_name')
     processing_collection_name = manager.get_elem_by_name('processing.processing_collection_name')
 
     # 数据上传
     dataset_datamanager_upload.upload(submit_status, inputs=[user_name, gr.State('load')], outputs=[btn_datamanager_submit], queue=False)
     dataset_datamanager_upload.clear(submit_status, inputs=[user_name, gr.State('unload')], outputs=[btn_datamanager_submit], queue=False)
 
-    btn_datamanager_submit.click(lambda: gr.update(interactive=False), outputs=[btn_datamanager_submit]).then(submit_file, inputs=[user_name, dataset_datamanager_upload, gr.State('dataset_info'), gr.State(''), overwrite_check], outputs=[btn_datamanager_submit]).success(get_droplist, [user_name, gr.State('dataset_info'), dataset_datamanager_name], outputs=[dataset_datamanager_name]).success(get_droplist, [user_name, gr.State('dataset_info'), analysis_collection_name], outputs=[analysis_collection_name]).success(get_droplist, [user_name, gr.State('dataset_info'), processing_collection_name], outputs=[processing_collection_name]).success(get_logs, [user_name], outputs=[sys_info], scroll_to_output=True).success(get_logs, [user_name], outputs=[sys_info], scroll_to_output=True)
+    btn_datamanager_submit.click(lambda: gr.update(interactive=False), outputs=[btn_datamanager_submit]).then(submit_file, inputs=[user_name, dataset_datamanager_upload, gr.State('dataset_info'), gr.State(''), overwrite_check], outputs=[btn_datamanager_submit]).success(get_droplist, [user_name, gr.State('dataset_info'), dataset_datamanager_name], outputs=[dataset_datamanager_name]).success(get_droplist, [user_name, gr.State('dataset_info'), analysis_collection_name], outputs=[analysis_collection_name]).success(get_droplist, [user_name, gr.State('dataset_info'), generation_collection_name], outputs=[generation_collection_name]).success(get_droplist, [user_name, gr.State('dataset_info'), processing_collection_name], outputs=[processing_collection_name]).success(get_logs, [user_name], outputs=[sys_info], scroll_to_output=True).success(get_logs, [user_name], outputs=[sys_info], scroll_to_output=True)
     # .success(get_droplist, [user_name, gr.State('dataset_info'), regresstest_collection_name], outputs=[regresstest_collection_name])
 
     btn_datamanager_show.click(show_dataset, inputs=[user_name, dataset_datamanager_name], outputs=[collection_datamanager_data, datamanager_show_data]).then(show_pages, inputs=[user_name, gr.State('dataset_info'), dataset_datamanager_name], outputs=collection_datamanager_pages)
@@ -118,8 +119,7 @@ def callback_init_datamanager():
 
     btn_datamanager_closeshow.click(close_show, inputs=[gr.State(4)], outputs=[collection_datamanager_data, collection_datamanager_meta, datamanager_show_data, collection_datamanager_pages])
 
-    btn_datamanager_remove.click(delete_dataset, inputs=[user_name, dataset_datamanager_name], outputs=[dataset_datamanager_name, collection_datamanager_data, collection_datamanager_meta]).success(get_droplist, [user_name, gr.State('dataset_info'), dataset_datamanager_name], outputs=[dataset_datamanager_name]).success(get_logs, [user_name], outputs=[sys_info])
-    # .success(get_droplist, [user_name, gr.State('dataset_info'), regresstest_collection_name], outputs=[regresstest_collection_name])
+    btn_datamanager_remove.click(delete_dataset, inputs=[user_name, dataset_datamanager_name], outputs=[dataset_datamanager_name, collection_datamanager_data, collection_datamanager_meta]).success(get_droplist, [user_name, gr.State('dataset_info'), dataset_datamanager_name], outputs=[dataset_datamanager_name]).success(get_droplist, [user_name, gr.State('dataset_info'), analysis_collection_name], outputs=[analysis_collection_name]).success(get_droplist, [user_name, gr.State('dataset_info'), generation_collection_name], outputs=[generation_collection_name]).success(get_droplist, [user_name, gr.State('dataset_info'), processing_collection_name], outputs=[processing_collection_name]).success(get_logs, [user_name], outputs=[sys_info], scroll_to_output=True).success(get_logs, [user_name], outputs=[sys_info], scroll_to_output=True)
 
     download_datamanager_button.click(download_file, inputs=[user_name, gr.State("dataset_info"), dataset_datamanager_name, gr.State(None), gr.State(None), save_datamanager_typ], outputs=[collection_data_download])
 

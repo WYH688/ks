@@ -5,7 +5,7 @@ from manager import manager
 
 from .data import create_preview_box
 from conf.userconf import GENERATE_METHOD
-from apiweb import api_store, api_logs_write, api_get_filed_list, api_delete, api_get_userspace, api_get_userspace_item
+from apiweb import api_store, api_logs_write, api_get_list, api_get_filed_list, api_delete, api_get_userspace, api_get_userspace_item
 from func.datamanager.datamanager import get_droplist
 from common import get_logs, submit_file, download_file, show_pages, get_page_content, close_show, response_checker
 if TYPE_CHECKING:
@@ -64,7 +64,7 @@ def create_generator_tab() -> Dict[str, "Component"]:
 
     gr.Markdown('''### 生成配置''')
     # 生成基础配置
-    generate_method = gr.Dropdown(label='方法选择', choices=GENERATE_METHOD, value=GENERATE_METHOD[0], interactive=False)
+    generate_method = gr.Dropdown(label='方法选择', choices=GENERATE_METHOD, value=GENERATE_METHOD[-1], interactive=False)
     with gr.Row():
         template_name = gr.Dropdown(label='模板名', choices=[],  scale=8, interactive=False)
         with gr.Column():
@@ -139,7 +139,7 @@ def create_generator_tab() -> Dict[str, "Component"]:
     elem_dict.update(gen_extra_tab=gen_extra_tab)    
 
     # Batch生成器配置参数
-    with gr.Accordion(label="BatchGenerator-额外参数", open=False, visible=False) as gen_extra_batch_tab:
+    with gr.Accordion(label="BatchGenerator-额外参数", open=False, visible=True) as gen_extra_batch_tab:
             BA_prompt_preview = gr.Textbox(label='完全prompt预览', interactive=False)
             with gr.Row():
                 BA_template_map = gr.Dropdown(label='选择模板字段', interactive=False)
@@ -316,6 +316,7 @@ def callback_init_generator():
     process_bar = manager.get_elem_by_name('generation.process_bar')
     show_window = manager.get_elem_by_name('generation.show_window')
 
+    dataset_datamanager_name = manager.get_elem_by_name('datamanager.dataset_datamanager_name')
     analysis_collection_name = manager.get_elem_by_name('analysis.analysis_collection_name')
     processing_collection_name = manager.get_elem_by_name('processing.processing_collection_name')
 
@@ -341,9 +342,10 @@ def callback_init_generator():
     btn_template_download.click(download_file, inputs=[user_name, gr.State('generation'), template_name, gr.State('type'), gr.State('template'), download_type], outputs=[file_template])
     file_template.clear(lambda: gr.update(visible=False), outputs=file_template)
 
-    seed_name.select(fsg_PR_flush, inputs=[user_name, seed_name, gr.State('type'), gr.State('seed')], outputs=[FSG_prompt_map, FSG_response_map, BA_prompt_map])
+    seed_name.select(fsg_PR_flush, inputs=[user_name, seed_name], outputs=[FSG_prompt_map, FSG_response_map, BA_prompt_map])
+    # seed_name.select(fsg_PR_flush, inputs=[user_name, seed_name, gr.State('type'), gr.State('seed')], outputs=[FSG_prompt_map, FSG_response_map, BA_prompt_map])
 
-    but_seed_delete.click(delete_data, [user_name, gr.State('generation'), seed_name, gr.State('type'), gr.State('seed')]).then(generation_get_filed_list, inputs=[user_name, gr.State('generation'), gr.State('type'), gr.State('seed')], outputs=[seed_name]).then(get_logs, [user_name], [sys_info])
+    but_seed_delete.click(delete_data, [user_name, gr.State('dataset_info'), seed_name]).success(get_droplist, [user_name, gr.State('dataset_info'), dataset_datamanager_name], outputs=[dataset_datamanager_name]).success(get_droplist, [user_name, gr.State('dataset_info'), analysis_collection_name], outputs=[analysis_collection_name]).success(get_droplist, [user_name, gr.State('dataset_info'), seed_name], outputs=[seed_name]).success(get_droplist, [user_name, gr.State('dataset_info'), processing_collection_name], outputs=[processing_collection_name]).success(get_logs, [user_name], outputs=[sys_info], scroll_to_output=True).success(get_logs, [user_name], outputs=[sys_info], scroll_to_output=True)
 
     btn_seed_download.click(download_file, inputs=[user_name, gr.State('generation'), seed_name, gr.State('type'), gr.State('seed'), download_type], outputs=[file_seed])
     file_seed.clear(lambda: gr.update(visible=False), outputs=file_seed)
@@ -357,7 +359,9 @@ def callback_init_generator():
     seed_upload.upload(upload_file, [user_name], outputs=btn_seed_submit, queue=False)
     seed_upload.clear(clear_file, outputs=btn_seed_submit, queue=False)
 
-    btn_seed_submit.click(lambda: gr.update(interactive=False), outputs=[btn_seed_submit]).then(submit_file, [user_name, seed_upload, gr.State('generation'), gr.State('seed'), seed_overwrite], [btn_seed_submit]).then(generation_get_filed_list, inputs=[user_name, gr.State('generation'), gr.State('type'), gr.State('seed'), seed_name], outputs=[seed_name]).then(get_logs, [user_name], [sys_info])
+    # btn_seed_submit.click(lambda: gr.update(interactive=False), outputs=[btn_seed_submit]).then(submit_file, [user_name, seed_upload, gr.State('generation'), gr.State('seed'), seed_overwrite], [btn_seed_submit]).then(generation_get_filed_list, inputs=[user_name, gr.State('generation'), gr.State('type'), gr.State('seed'), seed_name], outputs=[seed_name]).then(get_logs, [user_name], [sys_info])
+    # 测试：将种子数据和data_info合并
+    btn_seed_submit.click(lambda: gr.update(interactive=False), outputs=[btn_seed_submit]).then(submit_file, [user_name, seed_upload, gr.State('dataset_info'), gr.State(''), seed_overwrite], [btn_seed_submit]).then(get_logs, [user_name], [sys_info]).success(get_droplist, [user_name, gr.State('dataset_info'), dataset_datamanager_name], outputs=[dataset_datamanager_name]).success(get_droplist, [user_name, gr.State('dataset_info'), analysis_collection_name], outputs=[analysis_collection_name]).success(get_droplist, [user_name, gr.State('dataset_info'), seed_name], outputs=[seed_name]).success(get_droplist, [user_name, gr.State('dataset_info'), processing_collection_name], outputs=[processing_collection_name]).success(get_logs, [user_name], outputs=[sys_info], scroll_to_output=True).success(get_logs, [user_name], outputs=[sys_info], scroll_to_output=True)
 
     generate_method.select(show_extra, inputs=[generate_method], outputs=[gen_extra_tab, gen_extra_batch_tab], queue=False)
     # 
@@ -399,7 +403,8 @@ def generation_login_status(user_name):
     # 1.获取生成的数据集，模板和种子文件
     generation_datasets = api_get_filed_list(user_name, 'generation', 'type', 'generated_data')
     template_list = api_get_filed_list(user_name, 'generation', 'type', 'template')
-    seed_list = api_get_filed_list(user_name, 'generation', 'type', 'seed')
+    seed_list = api_get_list(user_name, 'dataset_info') # 采用dataset_info空间内容
+    # seed_list = api_get_filed_list(user_name, 'generation', 'type', 'seed')
     response = api_get_userspace(user_name, 'models_config')
     if not response_checker(response): models_config_list=[]
     else: models_config_list = response['data']
