@@ -1,0 +1,7 @@
+# 忽略 Python 编译文件（.pyc、.pyo、.pyd）
+*.pyc
+*.pyo
+*.pyd
+
+# 忽略 Python 自动生成的 __pycache__ 目录（存放编译文件）
+__pycache__/
