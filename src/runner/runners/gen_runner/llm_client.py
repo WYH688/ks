@@ -23,11 +23,12 @@ class LLM_Client:
         elif config['api_type'] == 'openai':
             from openai import OpenAI
             client = OpenAI(api_key=config['api_key'], base_url=config['api_base'])
+            client._retry = None
         else:
             client = RequestAI(api_key=config['api_key'], base_url=config['api_base'])
         return client
     
-    def get_gpt4_response(self, query, chat_config, sleep_time):
+    def get_gpt4_response(self, query, chat_config, sleep_time, timeout=60):
         '''
         功能简介：请求方式优化，可以采用OpenAI和Request方式请求。
         '''
@@ -41,7 +42,9 @@ class LLM_Client:
                     temperature=chat_config['temperature'],
                     top_p=chat_config['top_p'],
                 )
-                response = requests.post(self.client.base_url, headers=self.client.headers, json=json_data, timeout=60)
+                response = requests.post(self.client.base_url, headers=self.client.headers, json=json_data, timeout=timeout)
+                logger.info(f"[ RequestAI ]HTTP Request: POST {self.client.base_url} \"HTTP/1.1 {response.status_code} {response.reason}\"")
+
             else:
                 response = self.client.chat.completions.create(
                     model=chat_config['model'],
@@ -50,7 +53,7 @@ class LLM_Client:
                     ],
                     temperature=chat_config['temperature'],
                     top_p=chat_config['top_p'],
-                    # timeout=20
+                    timeout=timeout
                     # presence_penalty=0.5,
                     # frequency_penalty=0.2,
                 )

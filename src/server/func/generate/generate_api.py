@@ -1,33 +1,12 @@
 from typing import Optional, Union
 import requests
-import os
+from datetime import datetime
 from fastapi import APIRouter, Depends, BackgroundTasks
-from dependencies import get_db
+from dependencies import get_db, redis_client, REDIS_QUEUE_KEY
 from pydantic import BaseModel
-from .data_gen.run_datagen import run_datagen
-from dataclasses import dataclass, asdict
 
 from .data_gen.dbOperation import GenDBOperator
 import logging, uuid, redis, json, time
-
-# Redis 服务配置
-REDIS_HOST = os.getenv("REDIS_HOST", "redis")
-REDIS_PORT = int(os.getenv("REDIS_PORT", 6379))
-REDIS_PASSWORD = os.getenv("REDIS_PASSWORD", "redis123") 
-# 队列名字 datagen:task_queue
-REDIS_QUEUE_KEY = os.getenv("REDIS_QUEUE_KEY", "datagen:task_queue")
-
-# 连接同一网络内的Redis容器
-redis_client = redis.StrictRedis(
-    host=REDIS_HOST,  # 必须是Redis容器的名称（而非localhost或IP）
-    port=REDIS_PORT,        # Redis容器的内部端口（默认6379，与启动时一致）
-    db=0,             # 数据库编号（默认0）
-    decode_responses=True,  # 自动解码为字符串
-    # 如果Redis设置了密码，需添加：
-    # password='你的Redis密码'
-    password=REDIS_PASSWORD
-)
-
 
 logger = logging.getLogger(__name__)
 
@@ -55,7 +34,9 @@ class ModelConfig(BaseModel):
     temperature: float=0.8
     top_p: float=0.7
     thread_num: int=20
+    rpm: int=30
     sleep_time: int=0
+    
 class NamedModelConfig(BaseModel):
     models_config_name: str=''
     models_config: ModelConfig=ModelConfig()
@@ -81,86 +62,97 @@ class UserGenRequest(BaseModel):
     generation: GenRequestData = GenRequestData()
 
 @router_generate.post("/standard-api/generate/")
-async def generate_data(gen_config:UserGenRequest, background_tasks: BackgroundTasks):
+async def generate_data(gen_config: UserGenRequest, background_tasks: BackgroundTasks):
     '''
-    功能简介：进行生成操作。生成数据在数据库中不在返回值中，需要另外请求。\n
-    备注：message中存储了生成的日志状态，为空表示生成正常进行。非空表示出现错误，可以通过message字段知道部分错误原因。data域返回任务ID。
+    功能简介：调度器中任务分配函数，创建新的任务槽位并分配任务
+    TCB状态： idle，ready，running，abort，finish，failed
     '''
     try:
+        user_name = gen_config.user_name
+        output_filename = gen_config.generation.generate_filename
+        task_id = str(uuid.uuid4())
+        
+        # 实例化 GenDBOperator
+        gen_db_operator = GenDBOperator(user_name=user_name)
+        
+        # ====== 0. 新增：检查输出文件名是否被占用 ======
         try:
-            # 直接实例化 GenDBOperator（父类会自动关联全局 db = get_db()）
-            gen_db_operator = GenDBOperator(
-                user_name = gen_config.user_name,
-                template_name = gen_config.generation.template_name,
-                seed_name = gen_config.generation.seed_name,
-                generate_filename = gen_config.generation.generate_filename
+            gen_db_operator = GenDBOperator(user_name=user_name)
+            # 查询当前用户下状态为ready/running且文件名相同的任务
+            # 调用 TaskSlotManager 的冲突查询方法
+            conflicting_slots = gen_db_operator.slot_manager.get_conflicting_tasks(
+                target_filename=output_filename
             )
+            if conflicting_slots:
+                conflict_slot_ids = [slot['slot_id'] for slot in conflicting_slots]
+                logger.warning(f"❌ 用户 {user_name} 文件名冲突: filename={output_filename}, 冲突槽位={conflict_slot_ids}")
+                return {
+                    'code': 409,
+                    'data': '',
+                    'message': f'输出文件名 "{output_filename}" 已被运行中/就绪状态的任务占用，请更换文件名或等待任务完成'
+                }
         except Exception as e:
-            logger.error(f"❌ 构造 GenDBOperator 实例失败: {str(e)}")
-            return {'code': 500, 'data': '', 'message': f'初始化数据库操作实例失败: {str(e)}'}
+            logger.error(f"❌ 检查文件名冲突失败: {str(e)}", exc_info=True)  # exc_info=True 打印完整堆栈
+            return {'code': 500, 'data': '', 'message': f'检查文件名冲突失败: {str(e)}'}
         
-        # 1. 立即写数据库，设置状态为 ready（任务已提交但未开始执行）
+        # ====== 1. 初始化数据库操作器并创建新槽位 ======
         try:
-            gen_db_operator.db_status_set("status", "ready")
-            logger.info(f"✅ 用户 {gen_config.user_name} 的状态已设置为 ready")
+            # 创建新槽位（直接初始化任务信息）
+            slot_id = gen_db_operator.slot_manager.create_new_task(
+                task_id=task_id,
+                template_name=gen_config.generation.template_name,
+                seed_name=gen_config.generation.seed_name,
+                generate_filename=gen_config.generation.generate_filename
+            )
+            
+            # 检查槽位创建是否成功
+            if not slot_id:
+                return {
+                    'code': 429, 
+                    'data': '', 
+                    'message': '当前任务槽位已满或并发数已达上限，请等待已有任务完成后再试'
+                }
+                
+            logger.info(f"✅ 用户 {user_name} 创建新任务槽位成功: slot_id={slot_id}, task_id={task_id}")
+            
         except Exception as e:
-            logger.error(f"❌ 用户 {gen_config.user_name} 写数据库失败: {str(e)}")
-            return {'code': 500, 'data': '', 'message': f'数据库状态初始化失败: {str(e)}'}
+            logger.error(f"❌ 创建任务槽位失败: {str(e)}")
+            return {'code': 500, 'data': '', 'message': f'初始化任务槽位失败: {str(e)}'}
         
-        # 2. 直接将任务推入 Redis 队列
+        # ====== 3. 推入 Redis 队列（包含槽位信息） ======
         try:
-            task_id = str(uuid.uuid4())
             task = {
                 "task_id": task_id,
                 "gen_config": gen_config.dict(),
-                "user_name": gen_config.user_name,
+                "user_name": user_name,
+                "slot_id": slot_id,
                 "create_time": time.time()
             }
-            
-            # 推入 Redis 队列
-            # 使用 redis_client.lpush，以json格式，而不是对象，将任务推入队列
             result = redis_client.lpush(REDIS_QUEUE_KEY, json.dumps(task))
-            logger.info(f"✅ 任务已入队: {task_id}, 队列长度: {result}")
+            logger.info(f"✅ 任务已入队: task_id={task_id}, slot_id={slot_id}, 队列长度={result}")
             
-            return {'code': 200, 'data': task_id, 'message': 'OK'}
+            return {'code': 200, 'data': {'task_id': task_id, 'slot_id': slot_id}, 'message': '任务创建成功'}
             
         except redis.exceptions.ConnectionError as e:
-            # Redis 连接失败，恢复数据库状态
+            # 入队失败时清理槽位
+            gen_db_operator.slot_manager.delete_slot(slot_id)
             logger.error(f"❌ Redis 连接失败: {str(e)}")
-            try:
-                gen_db_operator.db_status_set("status", "finish")
-            except:
-                pass
             return {'code': 503, 'data': '', 'message': 'Redis队列服务连接失败，请确保Redis已启动'}
         except Exception as e:
-            # 入队失败，恢复数据库状态
+            # 其他入队失败时清理槽位
+            gen_db_operator.slot_manager.delete_slot(slot_id)
             logger.error(f"❌ 任务入队失败: {str(e)}")
-            try:
-                gen_db_operator.db_status_set("status", "finish")
-            except:
-                pass
             return {'code': 500, 'data': '', 'message': f'任务入队失败: {str(e)}'}
             
     except Exception as e:
-        # 其他异常，恢复数据库状态
-        logger.error(f"❌ 数据生成任务处理失败: {str(e)}")
         try:
-            gen_db_operator.db_status_set("status", "finish")
+            # 全局异常处理，清理已创建的槽位
+            if 'slot_id' in locals() and 'gen_db_operator' in locals():
+                gen_db_operator.slot_manager.delete_slot(slot_id)
         except:
             pass
+        logger.error(f"❌ 数据生成任务处理失败: {str(e)}")
         return {'code': 500, 'data': '', 'message': f'数据生成任务处理失败: {str(e)}'}
-
-# @router_generate.post("/standard-api/generate/")
-# async def generate_data(gen_config:UserGenRequest, background_tasks: BackgroundTasks):
-#     '''
-#     功能简介：进行生成操作。生成数据再数据库中不在返回值中，需要另外请求。\n
-#     备注：message中存储了生成的日志状态，为空表示生成正常进行。非空表示出现错误，可以通过message字段知道部分错误原因。data域永远返回空字符串。
-#     '''
-#     try:
-#         gen_status = run_datagen(gen_config, background_tasks)
-#         return gen_status
-#     except:
-#         return {'code':500, 'data':'', 'message':'数据生成失败'}
 
 # TODO 待删除
 @router_generate.get("/monitor/generate/content/")
@@ -186,25 +178,55 @@ def monitor_regresstest_content(user_name: str, tab: str, filename: str, data_ty
     except:
         return {'code':500, 'data':'', 'message':'数据库操作失败'}
 
+# 待删除
 # 生成任务管理--全局任务查询
-@router_generate.get("/standard-api/monitor/get_all_generation_tasks/")
-def monitor_regresstest_content(db=Depends(get_db)):
-    '''
-    功能简述：获取整个平台的所有用户的生成任务状态
-    '''
-    # from ipdb import set_trace
-    # set_trace()
-    try:
-        collection = db['init']
-        documents = collection.find({}, {'_id':0, 'name': 1, 'generation_status': 1})
-        result = []
-        for doc in documents:
-            name, generation_status = doc.get('name', None), doc.get("generation_status", None)
-            result.append(dict(name=name, generation_status=generation_status))
-        return {'code':200, 'data':result, 'message':'success'} 
+# @router_generate.get("/standard-api/monitor/get_all_generation_tasks/")
+# def monitor_regresstest_content(db=Depends(get_db)):
+#     '''
+#     功能简述：获取整个平台的所有用户的生成任务状态
+#     '''
+#     # from ipdb import set_trace
+#     # set_trace()
+#     try:
+#         collection = db['init']
+#         documents = collection.find({}, {'_id':0, 'name': 1, 'generation_status': 1})
+#         result = []
+#         for doc in documents:
+#             name, generation_status = doc.get('name', None), doc.get("generation_status", None)
+#             result.append(dict(name=name, generation_status=generation_status))
+#         return {'code':200, 'data':result, 'message':'success'} 
             
-    except:
-        return {'code':500, 'data':'', 'message':'数据库操作失败'}
+#     except:
+#         return {'code':500, 'data':'', 'message':'数据库操作失败'}
+@router_generate.get("/standard-api/monitor/get_all_generation_tasks/")
+def monitor_regresstest_content(
+    user_name: str,  # 获取当前用户
+    db=Depends(get_db)
+):
+    '''
+    功能简述：获取当前用户的生成任务槽位（task_slots）状态
+    '''
+    try:
+        # 1. 查询当前用户的文档（假设用户信息存储在init集合）
+        user_collection = db['init']
+        user_doc = user_collection.find_one(
+            {'name': user_name},  # 根据用户名匹配
+            {'_id': 0, 'name': 1, 'task_slots': 1}  # 只返回需要的字段
+        )
+        
+        # 2. 处理用户不存在的情况
+        if not user_doc:
+            return {'code': 404, 'data': '', 'message': f'用户 {user_name} 不存在'}
+        
+        # 3. 提取task_slots（无则返回空列表）
+        task_slots = user_doc.get('task_slots', [])
+        
+        return {'code': 200, 'data': task_slots, 'message': 'success'} 
+            
+    except Exception as e:
+        # 捕获具体异常并记录日志
+        logger.error(f"查询用户任务失败: {str(e)}")
+        return {'code': 500, 'data': '', 'message': f'数据库操作失败: {str(e)}'}
 
 #TODO 待删除
 @router_generate.get("/generate/get_config/")

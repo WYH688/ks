@@ -44,7 +44,9 @@ class ModelConfig(BaseModel):
     temperature: float=0.8
     top_p: float=0.7
     thread_num: int=20
+    rpm: int=30
     sleep_time: int=0
+    
 class NamedModelConfig(BaseModel):
     models_config_name: str=''
     models_config: ModelConfig=ModelConfig()
@@ -80,15 +82,15 @@ class DBOperator(ABC):
     def __init__(self, user_name):
         self.user_name = user_name
     # 状态记录系统
-    @abstractmethod
-    def db_status_init(self):
-        pass
-    @abstractmethod 
-    def db_status_set(self, key, value):
-        pass
-    @abstractmethod
-    def db_status_get(self, key):
-        pass
+    # @abstractmethod
+    # def db_status_init(self):
+    #     pass
+    # @abstractmethod 
+    # def db_status_set(self, key, value):
+    #     pass
+    # @abstractmethod
+    # def db_status_get(self, key):
+    #     pass
     # 异常日志记录
     def db_logs_write(self, info):
         collection = self.db['init']

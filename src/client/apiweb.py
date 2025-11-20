@@ -284,8 +284,8 @@ def api_get_argu_data(user_name, db_type, name, start, filedname, filedvalue):
     return api_reformat(response, "增量数据请求[standard-api/monitor/argu-read]失败")
 
 # 进度监控---全局进度查询
-def api_get_all_generation_tasks():
+def api_get_all_generation_tasks(user_name):
     # 增量数据请求
-    url_get_all_generation_tasks = URL + f'standard-api/monitor/get_all_generation_tasks/'
+    url_get_all_generation_tasks = URL + f'standard-api/monitor/get_all_generation_tasks/?user_name={user_name}'
     response = requests.get(url_get_all_generation_tasks)
     return api_reformat(response, "全局生成请求[standard-api/monitor/get_all_generation_tasks/]失败")

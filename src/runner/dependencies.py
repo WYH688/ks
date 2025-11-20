@@ -2,6 +2,9 @@ import requests, json
 from pymongo import MongoClient
 from conf import MONGO_USER, MONGO_PASS, MONGO_HOST, MONGO_PORT, MONGO_DB
 
+MAX_TASK_SLOTS=10
+
+
 # 动态构建连接字符串
 client = MongoClient(f'mongodb://{MONGO_USER}:{MONGO_PASS}@{MONGO_HOST}:{MONGO_PORT}/{MONGO_DB}')
 

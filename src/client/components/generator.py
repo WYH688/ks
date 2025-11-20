@@ -170,9 +170,10 @@ def create_generator_tab() -> Dict[str, "Component"]:
                         deployment_name = gr.Textbox(label='服务名', interactive=False, value="chat")
             with gr.Column(scale=4):
                 with gr.Row():
-                    # 线程数
-                    thread_num = gr.Number(label='线程数', value=20, scale=2, minimum=1, maximum=20, interactive=False)
-                    sleep_time = gr.Number(label='间隔时间', value=0, scale=2, minimum=0, maximum=10, interactive=False)
+                        # 线程数
+                    thread_num = gr.Number(label='线程数', value=5, scale=1, minimum=1, maximum=20, interactive=False)
+                    rpm = gr.Number(label='rpm', value=30, scale=1, minimum=0, maximum=5000, interactive=False)
+                    sleep_time = gr.Number(label='间隔时间', value=0, scale=1, minimum=0, maximum=10, interactive=False)
                 with gr.Row():
                     temperature = gr.Slider(0.01, 1.5, value=0.75, step=0.01, scale=2, label='temperature', interactive=False)
                     top_p = gr.Slider(0.01, 1, value=0.7, step=0.01, scale=2, label='top-p', interactive=False)
@@ -183,12 +184,12 @@ def create_generator_tab() -> Dict[str, "Component"]:
                 # 暂时不适用
                 models_config_overwrite = gr.Checkbox(label='覆盖同名配置', scale=2, value=False, visible=False)
 
-    user_elems.update({models_config_list, models_config_name, api_type, api_base, api_key, deployment_name, temperature, top_p, thread_num, sleep_time,})
-    interactive_elems.update({models_config_list, models_config_update, models_config_delete, models_config_livecheck, api_type, api_base, api_key, deployment_name, temperature, top_p, thread_num, sleep_time, models_config_name, models_config_button, models_config_overwrite})
+    user_elems.update({models_config_list, models_config_name, api_type, api_base, api_key, deployment_name, temperature, top_p, thread_num, rpm, sleep_time,})
+    interactive_elems.update({models_config_list, models_config_update, models_config_delete, models_config_livecheck, api_type, api_base, api_key, deployment_name, temperature, top_p, thread_num, rpm, sleep_time, models_config_name, models_config_button, models_config_overwrite})
     elem_dict.update(dict(
         models_config_list=models_config_list, models_config_update=models_config_update, models_config_delete=models_config_delete, models_config_livecheck=models_config_livecheck, llm_tab=llm_tab, models_config=dict(api_type=api_type, api_base=api_base, api_key=api_key,
         deployment_name=deployment_name, temperature=temperature, top_p=top_p,
-        thread_num=thread_num, sleep_time=sleep_time), models_config_name=models_config_name, models_config_button=models_config_button, models_config_overwrite=models_config_overwrite
+        thread_num=thread_num, rpm=rpm, sleep_time=sleep_time), models_config_name=models_config_name, models_config_button=models_config_button, models_config_overwrite=models_config_overwrite
     ))
 
     with gr.Row():
@@ -298,6 +299,7 @@ def callback_init_generator():
     api_key = manager.get_elem_by_name('generation.models_config.api_key')
     deployment_name = manager.get_elem_by_name('generation.models_config.deployment_name')
     thread_num = manager.get_elem_by_name('generation.models_config.thread_num')
+    rpm = manager.get_elem_by_name('generation.models_config.rpm')
     sleep_time = manager.get_elem_by_name('generation.models_config.sleep_time')
     temperature = manager.get_elem_by_name('generation.models_config.temperature')
     top_p = manager.get_elem_by_name('generation.models_config.top_p')
@@ -372,7 +374,7 @@ def callback_init_generator():
 
     BA_bt_preview.click(gr_generate_ba_query, inputs=[user_name, template_name, seed_name, BA_template_map, BA_prompt_map], outputs=[BA_prompt_preview], queue=True, concurrency_limit=1000)
     # 大模型配置--更新配置
-    models_config_update.click(find_item_models_config, inputs=[user_name, models_config_list], outputs=[api_type, api_base, api_key, deployment_name, thread_num, sleep_time, temperature, top_p, models_config_name])
+    models_config_update.click(find_item_models_config, inputs=[user_name, models_config_list], outputs=[api_type, api_base, api_key, deployment_name, thread_num, rpm, sleep_time, temperature, top_p, models_config_name])
     # 大模型配置--删除
     models_config_delete.click(delete_models_config, inputs=[user_name, models_config_list]).then(find_list_models_config, inputs=[user_name], outputs=[models_config_list])
     # 大模型配置-探活
@@ -382,9 +384,9 @@ def callback_init_generator():
 
     btn_checkconfig.click(lambda x: gr.update(value=manager.get_current_conf(x), visible=True), inputs=set(manager.get_list_elems(typ='user')+[gr.State("generation_config")]), outputs=show_window, queue=False)
 
-    btn_checktasks.click(get_all_tasks, outputs=[all_tasks])
+    btn_checktasks.click(get_all_tasks, inputs=[user_name], outputs=[all_tasks])
 
-    btn_generate.click(lambda: gr.update(interactive=False), outputs=[btn_generate]).then(generate_data, inputs=set(manager.get_list_elems(typ='user')+[gr.State('generation_config')]), outputs=[process_bar, show_window, sys_info], concurrency_limit=100).then(lambda: gr.update(interactive=True), outputs=[btn_generate]).then(generation_get_filed_list, inputs=[user_name, gr.State('generation'), gr.State('type'), gr.State('generated_data'), dataset_generation_name], outputs=dataset_generation_name).then(generation_get_filed_list, inputs=[user_name, gr.State('generation'), gr.State('type'), gr.State('generated_data'), analysis_collection_name], outputs=analysis_collection_name).then(generation_get_filed_list, inputs=[user_name, gr.State('generation'), gr.State('type'), gr.State('generated_data'), processing_collection_name], outputs=processing_collection_name).then(get_logs, [user_name], [sys_info])
+    btn_generate.click(lambda: gr.update(interactive=False), outputs=[btn_generate]).then(generate_data, inputs=set(manager.get_list_elems(typ='user')+[gr.State('generation_config')]), outputs=[all_tasks, sys_info], concurrency_limit=100).then(lambda: gr.update(interactive=True), outputs=[btn_generate])#.then(generation_get_filed_list, inputs=[user_name, gr.State('generation'), gr.State('type'), gr.State('generated_data'), dataset_generation_name], outputs=dataset_generation_name).then(generation_get_filed_list, inputs=[user_name, gr.State('generation'), gr.State('type'), gr.State('generated_data'), analysis_collection_name], outputs=analysis_collection_name).then(generation_get_filed_list, inputs=[user_name, gr.State('generation'), gr.State('type'), gr.State('generated_data'), processing_collection_name], outputs=processing_collection_name).then(get_logs, [user_name], [sys_info])
 
     btn_continue.click(gr_generate_continue, inputs=[user_name, session_flag], outputs=[process_bar, show_window, sys_info], concurrency_limit=1000)
     btn_interrupt.click(make_interrupt, inputs=[user_name, gr.State('generation')], concurrency_limit=1000, queue=True).then(get_logs, [user_name], [sys_info])

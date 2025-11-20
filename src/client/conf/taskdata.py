@@ -55,20 +55,20 @@ class PreProcessConfig:
     preprocess_method: str=''
     preprocess_extra: PreProcessExtra=None
 
-# 回归测试组件全配置
-@dataclass
-class RegressConfig:
-    collection_name: str=''
-    api_url: str=''
-    fixed_params: str=''
-    keys_list: str=''
-    data_mapping: str=''
-    label_index: str=''
-    evaluation_methods: List[str] = None
-    judge_method: str=''
-    thread_nums: int=1
-    interval_time: int=0
-    model: str=''
+# # 回归测试组件全配置
+# @dataclass
+# class RegressConfig:
+#     collection_name: str=''
+#     api_url: str=''
+#     fixed_params: str=''
+#     keys_list: str=''
+#     data_mapping: str=''
+#     label_index: str=''
+#     evaluation_methods: List[str] = None
+#     judge_method: str=''
+#     thread_nums: int=1
+#     interval_time: int=0
+#     model: str=''
 
 # 单独向用户空间传递模型配置的数据结构
 @dataclass
@@ -82,6 +82,7 @@ class NamedModelConfig:
         api_key: Optional[str]=''
         deployment_name: Optional[str]=''
         temperature: float=0.8
+        rpm: int=30
         top_p: float=0.7
         thread_num: int=20
         sleep_time: int=0
@@ -146,7 +147,7 @@ datatype_map = {
     'generation_config':{'path':'generation', 'type':GenConfig},
     'NamedModelConfig':{'path':'generation', 'type':NamedModelConfig},
     'preprocess_config':{'path':'preprocess', 'type':PreProcessConfig},
-    'regresstest_config':{'path':'regresstest', 'type':RegressConfig},
+    # 'regresstest_config':{'path':'regresstest', 'type':RegressConfig},
     'class_config': {'path': 'analysis', 'type': ClassConfig},
     'length_config': {'path': 'analysis', 'type': LengthConfig},
     'cluster_config': {'path': 'analysis', 'type': ClusterConfig},

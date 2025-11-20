@@ -15,15 +15,15 @@ class DBOperator(ABC):
     def __init__(self, user_name):
         self.user_name = user_name
     # 状态记录系统
-    @abstractmethod
-    def db_status_init(self):
-        pass
-    @abstractmethod 
-    def db_status_set(self, key, value):
-        pass
-    @abstractmethod
-    def db_status_get(self, key):
-        pass
+    # @abstractmethod
+    # def db_status_init(self):
+    #     pass
+    # @abstractmethod 
+    # def db_status_set(self, key, value):
+    #     pass
+    # @abstractmethod
+    # def db_status_get(self, key):
+    #     pass
     # 异常日志记录
     def db_logs_write(self, info):
         collection = self.db['init']

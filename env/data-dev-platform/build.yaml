@@ -7,7 +7,7 @@ services:
     ports:
       - "${MONGO_LOCAL_PORT}:${MONGO_PORT}" # 宿主机端口:容器内端口
     volumes:
-      - ${DATA_PATH}:/data/db
+      - ${MONGO_DATA_PATH}:/data/db
     environment:
       MONGO_INITDB_ROOT_USERNAME: ${MONGO_USER}
       MONGO_INITDB_ROOT_PASSWORD: ${MONGO_PASSWORD}
@@ -74,7 +74,7 @@ services:
       echo "[$(date +"%Y-%m-%d %H:%M:%S")] ✓ requirements_server.txt 安装完成"
       
       echo "[$(date +"%Y-%m-%d %H:%M:%S")] 安装 Redis 依赖..."
-      pip install redis>=5.0.0
+      pip install redis==7.0.1
       echo "[$(date +"%Y-%m-%d %H:%M:%S")] ✓ Redis 依赖安装完成"
       
       echo "[$(date +"%Y-%m-%d %H:%M:%S")] 检查字体安装依赖..."
@@ -172,10 +172,12 @@ services:
     container_name: ${REDIS_NAME}
     restart: unless-stopped
     ports:
-      - "6379:6379"
+      - ${REDIS_LOCAL_PORT}:${REDIS_PORT}
     command: redis-server --requirepass ${REDIS_PASSWORD}
     networks:
       - app_network_temp
+    volumes:
+      - ${REDIS_DATA_PATH}:/data
     healthcheck:
       test: ["CMD", "redis-cli", "-a", "${REDIS_PASSWORD}", "ping"]
       interval: 10s

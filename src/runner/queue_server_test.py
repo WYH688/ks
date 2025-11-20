@@ -24,7 +24,6 @@ redis_client = redis.StrictRedis(
 
 logger.info(f"Redis 配置: HOST={REDIS_HOST}, PORT={REDIS_PORT}, KEY={REDIS_QUEUE_KEY}")
 
-
 def datagen_worker(worker_id: int):
     """Worker 线程 - 只负责消费任务"""
     logger.info(f"🚀 [Worker-{worker_id}] 启动，开始监听 Redis 任务队列...")
@@ -46,7 +45,7 @@ def datagen_worker(worker_id: int):
         
             
             gen_request = UserGenRequest(**task_data['gen_config'])
-            gen_status, gendb = run_datagen(gen_request) # 同步请求
+            gen_status, gendb = run_datagen(gen_request, task_data['task_id']) # 同步请求
             
             # 执行所有后台任务（等待 batch_pool 完成）
             logger.info(f"🔄 [Worker-{worker_id}] 执行后台任务: {task_data['task_id']}")
@@ -58,8 +57,8 @@ def datagen_worker(worker_id: int):
             
             # 从数据库读取最终任务状态（测试用，后面删除）
             try:
-                final_status = gendb.db_status_get('status')
-                err_code = gendb.db_status_get('err_code')
+                final_status = gendb.tcb_op.get_status(task_data['task_id'])
+                err_code = gendb.tcb_op.get_field(task_data['task_id'],'error_code')
                 # err_message = gendb.db_status_get('message')
                 
                 logger.info(f"✅ [Worker-{worker_id}] 用户{task_data['user_name']}的任务完成: {task_data['task_id']}, 最终状态: {final_status}, 错误码: {err_code}")
@@ -72,8 +71,9 @@ def datagen_worker(worker_id: int):
         except Exception as e:
             logger.error(f"❌ [Worker-{worker_id}] 异常: {e}", exc_info=True)
             # 处理失败：移到死信队列（或主队列重试，视业务需求）
-            redis_client.lrem(REDIS_PROCESSING_KEY, 0, task_json)
-            redis_client.rpush(REDIS_DEAD_KEY, task_json)  # 死信队列用于人工排查
+            if task_json:
+                redis_client.lrem(REDIS_PROCESSING_KEY, 0, task_json)
+                redis_client.rpush(REDIS_DEAD_KEY, task_json)  # 死信队列用于人工排查
             time.sleep(3)
 
 if __name__ == "__main__":
