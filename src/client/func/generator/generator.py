@@ -35,29 +35,6 @@ def generate_data(component_data):
     df = gr_generate({'user_name':user_name, 'generation':generate_config, 'session_flag':session_flag})
 
     return gr.update(value=df, visible=True), get_logs(user_name)
-# def generate_data(component_data):
-#     '''
-#     功能简介：生成功能逻辑可控制函数，最终根据配置调用gr_generate来真正请求数据生成API。
-#     '''
-#     # 1. 生成参数获取
-#     generate_config = manager.get_current_conf(component_data)
-#     user_name = component_data[manager.get_elem_by_name('top.user_name')]
-#     session_flag = component_data[manager.get_elem_by_name('generation.session_flag')]
-#     generate_overwrite = generate_config['generate_overwrite']
-#     generate_config['generate_filename'] = generate_config['generate_filename'].strip()
-#     # 2. 生成状态确认
-#     if watchdogs(user_name):
-#         gr.Warning("有未完成任务，正在结束")
-#         if not make_interrupt(user_name, 'generation'):
-#             return []
-
-#     # 2. 生成参数检查
-#     if not gen_config_checker(user_name, generate_overwrite, generate_config): return []
-#     if not check_template_glue(user_name, generate_config): return []
-#     # 3. 生成请求与监控
-#     response = gr_generate({'user_name':user_name, 'generation':generate_config, 'session_flag':session_flag})
-
-#     yield from response
 
 # wyh
 # 生成控制---创建生成任务和监控窗口---核心函数
@@ -81,61 +58,6 @@ def gr_generate(request_config):
     if not response_checker(response): return     
     df = pd.DataFrame(response['data'])
     return df
-# def gr_generate(request_config):
-#     """
-#     功能简介：实现生成功能API的调用。
-#     1. 实现增量数据请求，增加数据性能(v24.6.4)
-#     """
-#     user_name, filename, session_flag = request_config['user_name'], request_config['generation']['generate_filename'], request_config['session_flag']
-#     gr.Info('[ Status ] 准备开启生成任务... ')
-#     yield gr.update(visible=False), gr.update(visible=False), get_logs(user_name)
-
-#     # 开启生成任务
-#     # import ipdb; ipdb.set_trace()
-#     url_generate = URL + f'standard-api/generate/'
-#     response = requests.post(url_generate, json=request_config)
-#     if response.json()['code'] != 200: 
-#         gr.Warning('【 失败 】 '+ response.json()['message'])
-#         return 
-#     # post请求后，等待一小段时间，确保队列服务已经更新数据库状态
-#     time.sleep(0.5)
-    
-#     # 检查任务状态：如果是 ready 说明任务在队列中等待，前端直接关闭窗口
-#     gen_status, _, generation_status = get_gen_status(user_name)
-    
-#     if gen_status == "ready":
-#         # 任务已提交到队列，但还未开始执行（在队列中排队）
-#         gr.Info('[ Status ] 任务已提交到队列，等待执行中...')
-#         api_logs_write(user_name, f'[{__name__}] 任务已提交到队列，状态: {gen_status}，前端监控窗口关闭')
-#         # 关闭监控窗口，不进入循环
-#         session_flag['generation_window'] = False
-#         yield gr.update(visible=False), gr.update(visible=False), get_logs(user_name)
-#         return
-    
-#     # 数据缓存
-#     session_flag['generation_window'] = True
-#     cache_response_content = WindowData(200)
-    
-#     # wyh: session_flag是用户会话中的状态控制字典，当用户关闭窗口时，session_flag['generation_window']置为False，从而终止下面的循环。前端有操作，会更新下面的session_flag
-#     while watchdogs(user_name) and session_flag['generation_window']:
-#         _, _, generation_status = get_gen_status(user_name)
-#         # 状态保险丝：防止后端死掉后状态未改变(10s数据状态未改变，强制反转abort和status)
-#         # 增量数据请求
-#         response_content = api_get_argu_data(user_name, 'generation', filename, cache_response_content.total, 'type', 'generated_data')
-#         if response_content['code'] != 200: break
-#         # 数据累积
-#         cache_response_content.add_data(response_content['data'])
-#         yield update_process_bar(generation_status), gr.update(value=cache_response_content.data, visible=True), get_logs(user_name)
-#         time.sleep(2)
-#         if generation_status['status'] == 'finish':break
-#     if generation_status['err_code'] != '':
-#         gr.Warning('[ 失败 ] '+ generation_status['err_code'])
-
-#     _, _, generation_status = get_gen_status(user_name)
-#     response_content = api_get_argu_data(user_name, 'generation', filename, cache_response_content.total, 'type', 'generated_data')
-#     if response_content['code'] != 200: response_content['data'] = []
-#     cache_response_content.add_data(response_content['data'])
-#     yield update_process_bar(generation_status, visible=session_flag['generation_window']), gr.update(value=cache_response_content.data, visible=session_flag['generation_window']), get_logs(user_name)
 
 # 生成控制---断点续连
 def gr_generate_continue(user_name, session_flag):
@@ -194,12 +116,26 @@ def make_interrupt(user_name, func_typ):
             gr.Info("未完成任务已经终止")
             return True
 
-# 生成控制----全局任务查看
+# 任务管理--全任务请求
 def get_all_tasks(user_name):
     response = api_get_all_generation_tasks(user_name)
     if not response_checker(response): return     
     df = pd.DataFrame(response['data'])
     return gr.update(value=df, visible=True) 
+# 任务管理--任务id列表
+def get_task_list(user_name):
+    response = api_get_all_generation_tasks(user_name)
+    if not response_checker(response): return 
+    df = pd.DataFrame(response['data'])
+    return gr.update(choices=df['task_id'].to_list(), value=None)
+
+# 任务管理--指定任务信息展示
+def get_task_info(user_name, task_id):
+    response = api_get_all_generation_tasks(user_name)
+    if not response_checker(response): return 
+    df = pd.DataFrame(response['data'])
+    df = df.loc[df['task_id'] == task_id]
+    return gr.update(value=df, visible=True)
 
 # 生成控制----关闭实时进度显示窗口
 def close_generation_window(session_flag):

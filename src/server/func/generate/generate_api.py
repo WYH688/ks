@@ -178,28 +178,9 @@ def monitor_regresstest_content(user_name: str, tab: str, filename: str, data_ty
     except:
         return {'code':500, 'data':'', 'message':'数据库操作失败'}
 
-# 待删除
-# 生成任务管理--全局任务查询
-# @router_generate.get("/standard-api/monitor/get_all_generation_tasks/")
-# def monitor_regresstest_content(db=Depends(get_db)):
-#     '''
-#     功能简述：获取整个平台的所有用户的生成任务状态
-#     '''
-#     # from ipdb import set_trace
-#     # set_trace()
-#     try:
-#         collection = db['init']
-#         documents = collection.find({}, {'_id':0, 'name': 1, 'generation_status': 1})
-#         result = []
-#         for doc in documents:
-#             name, generation_status = doc.get('name', None), doc.get("generation_status", None)
-#             result.append(dict(name=name, generation_status=generation_status))
-#         return {'code':200, 'data':result, 'message':'success'} 
-            
-#     except:
-#         return {'code':500, 'data':'', 'message':'数据库操作失败'}
+# 多插槽任务块获取
 @router_generate.get("/standard-api/monitor/get_all_generation_tasks/")
-def monitor_regresstest_content(
+def get_all_generation_tasks(
     user_name: str,  # 获取当前用户
     db=Depends(get_db)
 ):

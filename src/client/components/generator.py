@@ -10,7 +10,7 @@ from func.datamanager.datamanager import get_droplist
 from common import get_logs, submit_file, download_file, show_pages, get_page_content, close_show, response_checker
 if TYPE_CHECKING:
     from gradio.components import Component
-from func.generator.generator import gr_generate_query, generate_data, list_files, upload_file, refresh, clear_file, store_data, gr_generate_ba_query, get_generation_config, template_input_save, fsg_typ_select, fsg_PR_flush, fsg_Temp_flush, delete_data, read_data,  generation_get_filed_list, show_meta, save_models_config, find_list_models_config, delete_models_config, check_llm_api, find_item_models_config, gr_generate_continue, loda_template, make_interrupt, get_all_tasks, close_generation_window
+from func.generator.generator import gr_generate_query, generate_data, list_files, upload_file, refresh, clear_file, store_data, gr_generate_ba_query, get_generation_config, template_input_save, fsg_typ_select, fsg_PR_flush, fsg_Temp_flush, delete_data, read_data,  generation_get_filed_list, show_meta, save_models_config, find_list_models_config, delete_models_config, check_llm_api, find_item_models_config, gr_generate_continue, loda_template, make_interrupt, get_all_tasks, get_task_list, get_task_info, close_generation_window
 
 def show_extra(op):
     if op == 'FewShotGenerator':
@@ -202,23 +202,72 @@ def create_generator_tab() -> Dict[str, "Component"]:
     with gr.Row():
         btn_checkconfig = gr.Button(value='检查配置', scale=1, interactive=False)
         btn_checktasks = gr.Button(value='获取全局任务列表', scale=1, interactive=False)
-        btn_generate = gr.Button(value='生成',scale=2, interactive=False)
-        btn_continue = gr.Button(value='断点续连',scale=2, interactive=False)
-        btn_interrupt = gr.Button(value='中断',scale=1, interactive=False)
-        check_online_show = gr.Button(value='关闭实时显示',scale=1, interactive=False)
+        btn_generate = gr.Button(value='创建任务',scale=2, interactive=False)
 
     user_elems.update({generate_number, generate_fault_tolerance, generate_filename, generate_overwrite})
-    interactive_elems.update({generate_number, generate_fault_tolerance, generate_filename, btn_checkconfig, btn_checktasks, btn_generate, btn_continue, btn_interrupt, check_online_show, generate_overwrite})
+    interactive_elems.update({generate_number, generate_fault_tolerance, generate_filename, btn_checkconfig, btn_checktasks, btn_generate, generate_overwrite})
     elem_dict.update(dict(
-        generate_number=generate_number, generate_fault_tolerance=generate_fault_tolerance, generate_filename=generate_filename, btn_generate=btn_generate, btn_checkconfig=btn_checkconfig, btn_checktasks=btn_checktasks, btn_continue=btn_continue, btn_interrupt=btn_interrupt, check_online_show=check_online_show, generate_overwrite=generate_overwrite
+        generate_number=generate_number, generate_fault_tolerance=generate_fault_tolerance, generate_filename=generate_filename, btn_generate=btn_generate, btn_checkconfig=btn_checkconfig, btn_checktasks=btn_checktasks, generate_overwrite=generate_overwrite
     ))
 
     with gr.Column():
         with gr.Accordion(label='任务管理器', open=False) as task_manager:
             all_tasks = gr.DataFrame(visible=False, interactive=False)
-        with gr.Accordion(label='进度管理器', open=False) as process_manager:
-            process_bar = gr.Slider(visible=False, interactive=False)
-            show_window = gr.Json(visible=False, elem_classes='json-container')
+
+    gr.Markdown('''### 任务管理''')
+    with gr.Row(equal_height=True):
+        with gr.Column(scale=3):
+            task_selector_dropdown = gr.Dropdown(label="任务选择", choices=[], interactive=True, allow_custom_value=True)
+        
+        btn_task_refresh = gr.Button(value="刷新任务", scale=1)
+        with gr.Column(scale=4): 
+            with gr.Row():
+                btn_task_pause = gr.Button(value="暂停任务", scale=1)
+                btn_task_delete = gr.Button(value="删除任务", variant='stop', scale=1)
+                btn_task_open_show = gr.Button(value="实时显示", variant='primary', scale=1)
+
+            with gr.Row():
+                btn_task_continue = gr.Button(value="继续任务", scale=1)
+                btn_task_restart = gr.Button(value="重启任务", variant='stop', scale=1)
+                btn_task_close_show = gr.Button(value="关闭实显", variant='primary', scale=1)
+    task_info_df = gr.DataFrame(visible=False, interactive=False)
+    
+    with gr.Row():
+        task_data_window = gr.Json(
+            label="数据展示窗口",
+            visible=True
+        )
+    
+    # 1. 添加到 interactive_elems
+    interactive_elems.update({
+        task_selector_dropdown, 
+        btn_task_refresh, 
+        btn_task_pause, 
+        btn_task_continue, 
+        btn_task_delete, 
+        btn_task_open_show,
+        btn_task_restart,
+        btn_task_close_show,
+        task_info_df
+    })
+
+    # 2. 添加到 elem_dict
+    elem_dict.update(dict(
+        task_selector_dropdown=task_selector_dropdown,
+        btn_task_refresh=btn_task_refresh,
+        btn_task_pause=btn_task_pause,
+        btn_task_continue=btn_task_continue,
+        btn_task_delete=btn_task_delete,
+        btn_task_open_show=btn_task_open_show,
+        task_data_window=task_data_window,
+        btn_task_restart=btn_task_restart,
+        btn_task_close_show=btn_task_close_show,
+        task_info_df=task_info_df
+    ))
+    
+    with gr.Accordion(label='进度管理器', open=False) as process_manager:
+        process_bar = gr.Slider(visible=False, interactive=False)
+        show_window = gr.Json(visible=False, elem_classes='json-container')
     elem_dict.update(dict(all_tasks=all_tasks, show_window=show_window, process_bar=process_bar))
     elem_dict.update(extra=extra)
     return elem_dict, interactive_elems, user_elems
@@ -310,13 +359,22 @@ def callback_init_generator():
     btn_checkconfig = manager.get_elem_by_name('generation.btn_checkconfig')
     btn_checktasks = manager.get_elem_by_name('generation.btn_checktasks')
     btn_generate = manager.get_elem_by_name('generation.btn_generate')
-    btn_continue = manager.get_elem_by_name('generation.btn_continue')
-    btn_interrupt = manager.get_elem_by_name('generation.btn_interrupt')
-    check_online_show = manager.get_elem_by_name('generation.check_online_show')
 
     all_tasks = manager.get_elem_by_name('generation.all_tasks')
     process_bar = manager.get_elem_by_name('generation.process_bar')
     show_window = manager.get_elem_by_name('generation.show_window')
+
+    # 任务管理
+    task_selector_dropdown = manager.get_elem_by_name('generation.task_selector_dropdown')
+    btn_task_refresh = manager.get_elem_by_name('generation.btn_task_refresh')
+    btn_task_pause = manager.get_elem_by_name('generation.btn_task_pause')
+    btn_task_continue = manager.get_elem_by_name('generation.btn_task_continue')
+    btn_task_delete = manager.get_elem_by_name('generation.btn_task_delete')
+    btn_task_open_show = manager.get_elem_by_name('generation.btn_task_open_show')
+    btn_task_restart = manager.get_elem_by_name('generation.btn_task_restart')
+    btn_task_close_show = manager.get_elem_by_name('generation.btn_task_close_show')
+    task_info_df = manager.get_elem_by_name('generation.task_info_df')
+    
 
     dataset_datamanager_name = manager.get_elem_by_name('datamanager.dataset_datamanager_name')
     analysis_collection_name = manager.get_elem_by_name('analysis.analysis_collection_name')
@@ -361,8 +419,6 @@ def callback_init_generator():
     seed_upload.upload(upload_file, [user_name], outputs=btn_seed_submit, queue=False)
     seed_upload.clear(clear_file, outputs=btn_seed_submit, queue=False)
 
-    # btn_seed_submit.click(lambda: gr.update(interactive=False), outputs=[btn_seed_submit]).then(submit_file, [user_name, seed_upload, gr.State('generation'), gr.State('seed'), seed_overwrite], [btn_seed_submit]).then(generation_get_filed_list, inputs=[user_name, gr.State('generation'), gr.State('type'), gr.State('seed'), seed_name], outputs=[seed_name]).then(get_logs, [user_name], [sys_info])
-    # 测试：将种子数据和data_info合并
     btn_seed_submit.click(lambda: gr.update(interactive=False), outputs=[btn_seed_submit]).then(submit_file, [user_name, seed_upload, gr.State('dataset_info'), gr.State(''), seed_overwrite], [btn_seed_submit]).then(get_logs, [user_name], [sys_info]).success(get_droplist, [user_name, gr.State('dataset_info'), dataset_datamanager_name], outputs=[dataset_datamanager_name]).success(get_droplist, [user_name, gr.State('dataset_info'), analysis_collection_name], outputs=[analysis_collection_name]).success(get_droplist, [user_name, gr.State('dataset_info'), seed_name], outputs=[seed_name]).success(get_droplist, [user_name, gr.State('dataset_info'), processing_collection_name], outputs=[processing_collection_name]).success(get_logs, [user_name], outputs=[sys_info], scroll_to_output=True).success(get_logs, [user_name], outputs=[sys_info], scroll_to_output=True)
 
     generate_method.select(show_extra, inputs=[generate_method], outputs=[gen_extra_tab, gen_extra_batch_tab], queue=False)
@@ -388,10 +444,13 @@ def callback_init_generator():
 
     btn_generate.click(lambda: gr.update(interactive=False), outputs=[btn_generate]).then(generate_data, inputs=set(manager.get_list_elems(typ='user')+[gr.State('generation_config')]), outputs=[all_tasks, sys_info], concurrency_limit=100).then(lambda: gr.update(interactive=True), outputs=[btn_generate])#.then(generation_get_filed_list, inputs=[user_name, gr.State('generation'), gr.State('type'), gr.State('generated_data'), dataset_generation_name], outputs=dataset_generation_name).then(generation_get_filed_list, inputs=[user_name, gr.State('generation'), gr.State('type'), gr.State('generated_data'), analysis_collection_name], outputs=analysis_collection_name).then(generation_get_filed_list, inputs=[user_name, gr.State('generation'), gr.State('type'), gr.State('generated_data'), processing_collection_name], outputs=processing_collection_name).then(get_logs, [user_name], [sys_info])
 
-    btn_continue.click(gr_generate_continue, inputs=[user_name, session_flag], outputs=[process_bar, show_window, sys_info], concurrency_limit=1000)
-    btn_interrupt.click(make_interrupt, inputs=[user_name, gr.State('generation')], concurrency_limit=1000, queue=True).then(get_logs, [user_name], [sys_info])
-    check_online_show.click(close_generation_window, inputs=[session_flag], concurrency_limit=1000, queue=True)
-
+    # btn_continue.click(gr_generate_continue, inputs=[user_name, session_flag], outputs=[process_bar, show_window, sys_info], concurrency_limit=1000)
+    # btn_interrupt.click(make_interrupt, inputs=[user_name, gr.State('generation')], concurrency_limit=1000, queue=True).then(get_logs, [user_name], [sys_info])
+    # check_online_show.click(close_generation_window, inputs=[session_flag], concurrency_limit=1000, queue=True)
+    # 任务管理：11-24
+    btn_task_refresh.click(get_task_list, inputs=[user_name], outputs=[task_selector_dropdown])
+    task_selector_dropdown.select(get_task_info, inputs=[user_name, task_selector_dropdown], outputs=[task_info_df])
+    
 # 登录状态初始化
 def generation_login_component():
     dataset_generation_name = manager.get_elem_by_name('generation.dataset_generation_name')
