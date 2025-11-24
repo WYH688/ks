@@ -117,25 +117,40 @@ def make_interrupt(user_name, func_typ):
             return True
 
 # 任务管理--全任务请求
+def slot_first(df):
+    # 1. 获取所有当前列名
+    current_columns = df.columns.tolist()
+    # 2. 确定要放在最前面的列
+    first_column = 'slot_id' # 替换为 'slot_id' 如果这是您实际的列名
+    # 3. 从当前列中移除目标列
+    other_columns = [col for col in current_columns if col != first_column]
+    # 4. 构建新的列顺序：目标列 + 其他列
+    new_column_order = [first_column] + other_columns
+    # 5. 应用新的列顺序到 DataFrame
+    df_reordered = df[new_column_order]
+    return df_reordered
 def get_all_tasks(user_name):
     response = api_get_all_generation_tasks(user_name)
     if not response_checker(response): return     
     df = pd.DataFrame(response['data'])
-    return gr.update(value=df, visible=True) 
+    df_reordered = slot_first(df)
+    return gr.update(value=df_reordered, visible=True) 
+
 # 任务管理--任务id列表
 def get_task_list(user_name):
     response = api_get_all_generation_tasks(user_name)
     if not response_checker(response): return 
     df = pd.DataFrame(response['data'])
-    return gr.update(choices=df['task_id'].to_list(), value=None)
+    return gr.update(choices=df['slot_id'].to_list(), value=None)
 
 # 任务管理--指定任务信息展示
 def get_task_info(user_name, task_id):
     response = api_get_all_generation_tasks(user_name)
     if not response_checker(response): return 
     df = pd.DataFrame(response['data'])
-    df = df.loc[df['task_id'] == task_id]
-    return gr.update(value=df, visible=True)
+    df = df.loc[df['slot_id'] == task_id]
+    df_reordered = slot_first(df)
+    return gr.update(value=df_reordered, visible=True)
 
 # 生成控制----关闭实时进度显示窗口
 def close_generation_window(session_flag):
