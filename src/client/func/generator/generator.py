@@ -7,7 +7,7 @@ from manager import manager
 from conf.userconf import URL, PAGE_LIMIT
 from typing import Optional, Dict, Any, Generator
 from concurrent.futures import ThreadPoolExecutor
-from apiweb import api_read, api_read_page, api_refresh_field, api_store, api_store_filed, api_login, api_logout, api_logs_write, api_logs_read, api_write, api_delete, api_get_filed_list, deprecated_info, api_get_meta_std, api_check_repeat, api_additem_userspace, api_deleteitem_userspace, api_test, api_get_userspace, api_get_userspace_item, api_get_argu_data, api_status_abort, api_status_status, api_get_all_generation_tasks
+from apiweb import api_read, api_read_page, api_refresh_field, api_store, api_store_filed, api_login, api_logout, api_logs_write, api_logs_read, api_write, api_delete, api_get_filed_list, deprecated_info, api_get_meta_std, api_check_repeat, api_additem_userspace, api_deleteitem_userspace, api_test, api_get_userspace, api_get_userspace_item, api_get_argu_data, api_status_abort, api_status_status, api_get_all_generation_tasks, api_task_delete
 
 from common import update_process_bar, get_logs, response_checker
 from .utils import gen_config_checker, replace_sample_str, generate_query, get_gen_status, watchdogs, get_task_meta
@@ -359,7 +359,7 @@ def get_generation_config(user_name):
     response = requests.get(url)
     if response.status_code == 200:
         return response.json()
-    return {'err_code': -2, 'err_content': f'请求用户{user_name}配置信息失败！'}
+    return {'error_code': -2, 'err_content': f'请求用户{user_name}配置信息失败！'}
 
 def template_input_save(user_name, template_input, template_sep, template_save_name, template_input_overwrite=False):
     '''
@@ -435,14 +435,14 @@ def fsg_Temp_flush(user_name, template_name, filename, filevalue):
 # ---数据管理---
 # def generation_get_filed_list(user_name, tab, filedname, filedvalue):
 #     content_list = api_get_filed_list(user_name, tab, filedname, filedvalue)
-#     if isinstance(content_list, dict) and content_list.get('err_code', 0) != 0:
+#     if isinstance(content_list, dict) and content_list.get('error_code', 0) != 0:
 #         api_logs_write(user_name, f'[{__name__}] '+content_list['err_content'])
 #         return gr.update()
 #     return gr.update(choices=content_list, value=None)
 
 def generation_get_filed_list(user_name, tab, filedname, filedvalue, origin_file=None):
     content_list = api_get_filed_list(user_name, tab, filedname, filedvalue)
-    if isinstance(content_list, dict) and content_list.get('err_code', 0) != 0:
+    if isinstance(content_list, dict) and content_list.get('error_code', 0) != 0:
         api_logs_write(user_name, f'[{__name__}] '+content_list['err_content'])
         return gr.update()
     if origin_file:
@@ -465,12 +465,12 @@ def delete_data(user_name, tab, file_name=None, filedname=None, filedvalue=None,
         response = api_delete(user_name, tab, file_name, filedname, filedvalue, sub_type)
     else:
         response = api_delete(user_name, 'dataset_info', file_name)
-    if "err_code" not in response:
+    if "error_code" not in response:
         gr.Info(f'【删除成功】{file_name}数据集已删除')
         api_logs_write(user_name, f'[{__name__}] 【删除成功】{file_name}数据集已删除')
         return 
-    gr.Info(f'【删除失败】{file_name} 响应错误{response["err_code"]}')
-    api_logs_write(user_name, f'[{__name__}]【删除失败】{file_name} 响应错误{response["err_code"]}')
+    gr.Info(f'【删除失败】{file_name} 响应错误{response["error_code"]}')
+    api_logs_write(user_name, f'[{__name__}]【删除失败】{file_name} 响应错误{response["error_code"]}')
 
 # 加载temlate
 def loda_template(user_name, tab, file_name, filedname=None, filedvalue=None):
@@ -484,3 +484,27 @@ def loda_template(user_name, tab, file_name, filedname=None, filedvalue=None):
     template = data['text']
     sep = data['sep']
     return template, sep, file_name
+
+
+# wyh 暂停任务
+def pause_task(user_name, slot_id):
+    response = api_status_abort(user_name, slot_id)
+    if response['code'] == 200:
+        gr.Info(f'任务{slot_id}已暂停')
+        api_logs_write(user_name, f'[{__name__}] 任务{slot_id}已暂停')
+        
+    else:
+        gr.Warning(f'任务{slot_id}暂停失败')
+        api_logs_write(user_name, f'[{__name__}] 任务{slot_id}暂停失败')
+    return
+
+# wyh 删除任务
+def delete_task(user_name, slot_id):
+    response = api_task_delete(user_name, slot_id)
+    if response['code'] == 200:
+        gr.Info(f'任务{slot_id}已删除')
+        api_logs_write(user_name, f'[{__name__}] 任务{slot_id}已删除')
+    else:
+        gr.Warning(f'任务{slot_id}删除失败')
+        api_logs_write(user_name, f'[{__name__}] 任务{slot_id}删除失败')
+    return  

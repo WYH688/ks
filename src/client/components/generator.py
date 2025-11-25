@@ -10,7 +10,8 @@ from func.datamanager.datamanager import get_droplist
 from common import get_logs, submit_file, download_file, show_pages, get_page_content, close_show, response_checker
 if TYPE_CHECKING:
     from gradio.components import Component
-from func.generator.generator import gr_generate_query, generate_data, list_files, upload_file, refresh, clear_file, store_data, gr_generate_ba_query, get_generation_config, template_input_save, fsg_typ_select, fsg_PR_flush, fsg_Temp_flush, delete_data, read_data,  generation_get_filed_list, show_meta, save_models_config, find_list_models_config, delete_models_config, check_llm_api, find_item_models_config, gr_generate_show, loda_template, make_interrupt, get_all_tasks, get_task_list, get_task_info, close_generation_window
+
+from func.generator.generator import gr_generate_query, generate_data, list_files, upload_file, refresh, clear_file, store_data, gr_generate_ba_query, get_generation_config, template_input_save, fsg_typ_select, fsg_PR_flush, fsg_Temp_flush, delete_data, read_data,  generation_get_filed_list, show_meta, save_models_config, find_list_models_config, delete_models_config, check_llm_api, find_item_models_config, gr_generate_show, loda_template, make_interrupt, get_all_tasks, get_task_list, get_task_info, close_generation_window, pause_task, delete_task
 
 def show_extra(op):
     if op == 'FewShotGenerator':
@@ -454,6 +455,15 @@ def callback_init_generator():
     # btn_interrupt.click(make_interrupt, inputs=[user_name, gr.State('generation')], concurrency_limit=1000, queue=True).then(get_logs, [user_name], [sys_info])
     # check_online_show.click(close_generation_window, inputs=[session_flag], concurrency_limit=1000, queue=True)
     
+
+    # wyh 暂停和删除任务
+    # btn_task_pause.click(pause_task, inputs=[user_name, task_selector_dropdown], outputs=[sys_info]).then(get_logs, [user_name], [sys_info])
+    # btn_task_delete.click(delete_task, inputs=[user_name, task_selector_dropdown], outputs=[sys_info]).then(get_logs, [user_name], [sys_info])
+    # 暂停任务
+    btn_task_pause.click(pause_task, inputs=[user_name, task_selector_dropdown], outputs=[sys_info])
+    # 删除任务
+    btn_task_delete.click(delete_task, inputs=[user_name, task_selector_dropdown], outputs=[sys_info])
+
 # 登录状态初始化
 def generation_login_component():
     dataset_generation_name = manager.get_elem_by_name('generation.dataset_generation_name')
