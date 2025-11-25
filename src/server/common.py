@@ -59,16 +59,56 @@ class UtilsDBOperator(DBOperator):
         collection.update_one({'name': user_name}, {"$set": {"logs": new_logs}})
 
 # 状态监控系统--进度监控
+# @router_common.get("/standard-api/monitor/progress/")
+# async def monitor_progress(user_name: str, slot_id: int, func_typ: str, db=Depends(get_db)):
+#     '''进度监控：读取用户任务状态空间中的状态结构体'''
+#     try:
+#         collection = db['init']
+#         process = collection.find_one({'name': user_name}, {'_id':0, f'{func_typ}_status': 1})
+#         return {'code':200, 'data':process, 'message':'success'}
+#     except:
+#         return {'code':500, 'data':'', 'message':'数据库查询失败'}
+
+# 状态监控--11-25
 @router_common.get("/standard-api/monitor/progress/")
-async def monitor_progress(user_name: str, func_typ: str, db=Depends(get_db)):
-    '''进度监控：读取用户任务状态空间中的状态结构体'''
+async def monitor_progress(user_name: str, slot_id: int, db=Depends(get_db)):
+    '''
+    进度监控：读取用户任务状态空间中，task_slots 数组中 slot_id 匹配的单个任务槽结构体。
+    '''
     try:
         collection = db['init']
-        process = collection.find_one({'name': user_name}, {'_id':0, f'{func_typ}_status': 1})
-        return {'code':200, 'data':process, 'message':'success'}
-    except:
-        return {'code':500, 'data':'', 'message':'数据库查询失败'}
+        
+        # 1. 查询条件：匹配 user_name
+        query = {'name': user_name}
+        
+        # 2. 投影操作：直接在根级别的 'task_slots' 数组上使用 $elemMatch
+        projection = {
+            '_id': 0,
+            'task_slots': {
+                '$elemMatch': {'slot_id': slot_id}
+            }
+        }
 
+        document = collection.find_one(query, projection)
+        
+        if document:
+            # 提取结果。document 结构现在类似 {'task_slots': [...]}
+            task_slots = document.get('task_slots')
+            
+            # 检查是否成功找到匹配的 slot。$elemMatch 返回的数组只会有一个元素或为空。
+            if task_slots and len(task_slots) > 0:
+                slot_data = task_slots[0]
+                return {'code': 200, 'data': slot_data, 'message': 'success'}
+            else:
+                return {'code': 404, 'data': None, 'message': f'未找到用户 {user_name} 且 slot_id={slot_id} 的任务信息'}
+        else:
+            return {'code': 404, 'data': None, 'message': f'未找到用户 {user_name} 的状态信息'}
+
+    except Exception as e:
+        # 捕获更具体的错误信息，有助于调试
+        print(f"数据库查询失败: {e}")
+        return {'code': 500, 'data': '', 'message': '数据库查询失败'}
+    
 # # 状态监控系统--增量数据读取
 @router_common.get("/standard-api/monitor/argu-read/")
 def monitor_read_argu(user_name: str, db_type: str, name: str, start: int = 0, filedname:Union[None, str] = None, filedvalue:Union[None, str] = None, db=Depends(get_db)):

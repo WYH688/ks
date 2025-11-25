@@ -60,23 +60,23 @@ def gr_generate(request_config):
     return df
 
 # 生成控制---断点续连
-def gr_generate_continue(user_name, session_flag):
+def gr_generate_show(user_name, session_flag, slot_id):
     """
     功能简介：实现生成功能的断点续连。
     1. 实现增量数据请求，增加数据性能(v24.6.4)
     """
 
-    gen_status, filename, generation_status = get_gen_status(user_name)
+    gen_status, filename, generation_status = get_gen_status(user_name, slot_id)
     session_flag['generation_window'] = True
 
-    if not watchdogs(user_name):
+    if not watchdogs(user_name, slot_id):
         gr.Info('所有任务已完成')
         yield update_process_bar(generation_status), gr.update(value=[], visible=True), get_logs(user_name)
         return
 
     cache_response_content = WindowData(500)
-    while watchdogs(user_name) and session_flag['generation_window']:
-        _, _, generation_status = get_gen_status(user_name)
+    while watchdogs(user_name, slot_id) and session_flag['generation_window']:
+        _, _, generation_status = get_gen_status(user_name, slot_id)
         # 状态保险丝：防止后端死掉后状态未改变(10s数据状态未改变，强制反转abort和status)
         # 增量数据请求
         response_content = api_get_argu_data(user_name, 'generation', filename, cache_response_content.total, 'type', 'generated_data')
@@ -87,14 +87,19 @@ def gr_generate_continue(user_name, session_flag):
         time.sleep(2)
         if generation_status['status'] == 'finish': break
     
-    if generation_status['err_code'] != '':
-        gr.Warning('[ 失败 ] '+ generation_status['err_code'])
+    if generation_status['error_code'] != '':
+        gr.Warning('[ 失败 ] '+ generation_status['error_code'])
+        return 
 
-    _, _, generation_status = get_gen_status(user_name)
+    _, _, generation_status = get_gen_status(user_name, slot_id)
     response_content = api_get_argu_data(user_name, 'generation', filename, cache_response_content.total, 'type', 'generated_data')
     if response_content['code'] != 200: response_content['data'] = []
     cache_response_content.add_data(response_content['data'])
     yield update_process_bar(generation_status, visible=session_flag['generation_window']), gr.update(value=cache_response_content.data, visible=session_flag['generation_window']), get_logs(user_name)
+
+# 生成控制----关闭实时进度显示窗口
+def close_generation_window(session_flag):
+    session_flag["generation_window"] = False
 
 # 生成控制---中断
 def make_interrupt(user_name, func_typ):
@@ -151,10 +156,6 @@ def get_task_info(user_name, task_id):
     df = df.loc[df['slot_id'] == task_id]
     df_reordered = slot_first(df)
     return gr.update(value=df_reordered, visible=True)
-
-# 生成控制----关闭实时进度显示窗口
-def close_generation_window(session_flag):
-    session_flag["generation_window"] = False
 ## ------------ 模板预览 -----------------
 # 模板预览----fewshot
 def gr_generate_query(user_name, seed_name, template_name, FSG_min, FSG_max, FSG_typ, FSG_template_map, FSG_sep_map, FSG_prompt_map, FSG_response_map):

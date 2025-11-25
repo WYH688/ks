@@ -108,30 +108,29 @@ def gen_config_checker(user_name, generate_overwrite, generate_config):
 
     return True
 
-def get_gen_status(user_name):
-    url_progress = URL + f"standard-api/monitor/progress/?user_name={user_name}&func_typ=generation"
+def get_gen_status(user_name, slot_id):
+    url_progress = URL + f"standard-api/monitor/progress/?user_name={user_name}&slot_id={slot_id}"
 
     response = requests.get(url_progress).json()['data']
-    gen_status = response['generation_status']['status']
-    filename = response['generation_status'].get('generate_filename', 'None')
-    generation_status = response['generation_status']
-    return gen_status, filename, generation_status
+    gen_status = response['status']
+    filename = response.get('generate_filename', 'None')
+    return gen_status, filename, response
 
 
-def watchdogs(user_name):
+def watchdogs(user_name, slot_id):
     '''
     功能简介：看门狗程序，用于查看后端任务进程是否还活着。如果任务进程状态为'running'并且20s内有心跳。则表示任务进程活着。心跳用process表示。
     返回值：
         False：不存在任务进程。
         True：存在任务进程。
     '''
-    gen_status, _, generation_status = get_gen_status(user_name)
+    gen_status, _, generation_status = get_gen_status(user_name, slot_id)
     if gen_status != "running" and gen_status != 'abort': return False
 
     cache_process, remain_time = generation_status['heart'], 10
     while gen_status == "running" and remain_time > 0:
         time.sleep(1)
-        gen_status, _, generation_status = get_gen_status(user_name)
+        gen_status, _, generation_status = get_gen_status(user_name, slot_id)
         if cache_process != generation_status['heart'] and gen_status == "running": return True
         remain_time -= 1
     return False
