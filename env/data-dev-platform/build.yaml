@@ -9,6 +9,7 @@ services:
     volumes:
       - ${MONGO_DATA_PATH}:/data/db
     environment:
+      TZ: ${APP_TIMEZONE:-Asia/Shanghai}
       MONGO_INITDB_ROOT_USERNAME: ${MONGO_USER}
       MONGO_INITDB_ROOT_PASSWORD: ${MONGO_PASSWORD}
     command: --auth
@@ -32,6 +33,7 @@ services:
       - ${PROJECT_PATH}:/workspace
     working_dir: /workspace
     environment:
+      TZ: ${APP_TIMEZONE:-Asia/Shanghai}
       PIP_INDEX_URL: https://pypi.corp.kuaishou.com/kuaishou/prod/+simple/
       PIP_TRUSTED_HOST: pypi.corp.kuaishou.com
       SERVER_HOST: ${SERVER_NAME}
@@ -112,6 +114,7 @@ services:
       - ${PROJECT_PATH}:/workspace
     working_dir: /workspace
     environment:
+      TZ: ${APP_TIMEZONE:-Asia/Shanghai}
       PIP_INDEX_URL: https://pypi.corp.kuaishou.com/kuaishou/prod/+simple/
       PIP_TRUSTED_HOST: pypi.corp.kuaishou.com
       SERVER_HOST: ${SERVER_NAME}
@@ -194,6 +197,7 @@ services:
       - ${PROJECT_PATH}:/workspace
     working_dir: /workspace
     environment:
+      TZ: ${APP_TIMEZONE:-Asia/Shanghai}
       PIP_INDEX_URL: https://pypi.corp.kuaishou.com/kuaishou/prod/+simple/
       PIP_TRUSTED_HOST: pypi.corp.kuaishou.com
       REDIS_HOST: ${REDIS_HOST}
