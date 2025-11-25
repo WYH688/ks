@@ -7,7 +7,7 @@ from manager import manager
 from conf.userconf import URL, PAGE_LIMIT
 from typing import Optional, Dict, Any, Generator
 from concurrent.futures import ThreadPoolExecutor
-from apiweb import api_read, api_read_page, api_refresh_field, api_store, api_store_filed, api_login, api_logout, api_logs_write, api_logs_read, api_write, api_delete, api_get_filed_list, deprecated_info, api_get_meta_std, api_check_repeat, api_additem_userspace, api_deleteitem_userspace, api_test, api_get_userspace, api_get_userspace_item, api_get_argu_data, api_status_abort, api_status_status, api_get_all_generation_tasks
+from apiweb import api_read, api_read_page, api_refresh_field, api_store, api_store_filed, api_login, api_logout, api_logs_write, api_logs_read, api_write, api_delete, api_get_filed_list, deprecated_info, api_get_meta_std, api_check_repeat, api_additem_userspace, api_deleteitem_userspace, api_test, api_get_userspace, api_get_userspace_item, api_get_argu_data, api_status_abort, api_status_status, api_get_all_generation_tasks, api_task_delete
 
 from common import update_process_bar, get_logs, response_checker
 from .utils import gen_config_checker, replace_sample_str, generate_query, get_gen_status, watchdogs, get_task_meta
@@ -483,3 +483,27 @@ def loda_template(user_name, tab, file_name, filedname=None, filedvalue=None):
     template = data['text']
     sep = data['sep']
     return template, sep, file_name
+
+
+# wyh 暂停任务
+def pause_task(user_name, slot_id):
+    response = api_status_abort(user_name, slot_id)
+    if response['code'] == 200:
+        gr.Info(f'任务{slot_id}已暂停')
+        api_logs_write(user_name, f'[{__name__}] 任务{slot_id}已暂停')
+        
+    else:
+        gr.Warning(f'任务{slot_id}暂停失败')
+        api_logs_write(user_name, f'[{__name__}] 任务{slot_id}暂停失败')
+    return
+
+# wyh 删除任务
+def delete_task(user_name, slot_id):
+    response = api_task_delete(user_name, slot_id)
+    if response['code'] == 200:
+        gr.Info(f'任务{slot_id}已删除')
+        api_logs_write(user_name, f'[{__name__}] 任务{slot_id}已删除')
+    else:
+        gr.Warning(f'任务{slot_id}删除失败')
+        api_logs_write(user_name, f'[{__name__}] 任务{slot_id}删除失败')
+    return  
