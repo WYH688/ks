@@ -7,11 +7,14 @@ from manager import manager
 from conf.userconf import URL, PAGE_LIMIT
 from typing import Optional, Dict, Any, Generator
 from concurrent.futures import ThreadPoolExecutor
-from apiweb import api_read, api_read_page, api_refresh_field, api_store, api_store_filed, api_login, api_logout, api_logs_write, api_logs_read, api_write, api_delete, api_get_filed_list, deprecated_info, api_get_meta_std, api_check_repeat, api_additem_userspace, api_deleteitem_userspace, api_test, api_get_userspace, api_get_userspace_item, api_get_argu_data, api_status_abort, api_status_status, api_get_all_generation_tasks, api_task_delete
+from apiweb import api_read, api_read_page, api_refresh_field, api_store, api_store_filed, api_login, api_logout, api_logs_write, api_logs_read, api_write, api_delete, api_get_filed_list, deprecated_info, api_get_meta_std, api_check_repeat, api_additem_userspace, api_deleteitem_userspace, api_test, api_get_userspace, api_get_userspace_item, api_get_argu_data, api_status_abort, api_task_continue, api_status_status, api_get_all_generation_tasks, api_task_delete
 
 from common import update_process_bar, get_logs, response_checker
 from .utils import gen_config_checker, replace_sample_str, generate_query, get_gen_status, watchdogs, get_task_meta
 from func.utils import WindowData
+
+import threading
+STATE_LOCK = threading.Lock()
 
 # ---------------- 生成过程控制 ----------------
 # 生成控制---创建生成任务---主函数
@@ -22,7 +25,6 @@ def generate_data(component_data):
     # 1. 生成参数获取
     generate_config = manager.get_current_conf(component_data)
     user_name = component_data[manager.get_elem_by_name('top.user_name')]
-    session_flag = component_data[manager.get_elem_by_name('generation.session_flag')]
     generate_overwrite = generate_config['generate_overwrite']
     generate_config['generate_filename'] = generate_config['generate_filename'].strip()
 
@@ -32,7 +34,7 @@ def generate_data(component_data):
     if not check_template_glue(user_name, generate_config): 
         return gr.update(), get_logs(user_name)
     # 3. 生成请求与监控
-    df = gr_generate({'user_name':user_name, 'generation':generate_config, 'session_flag':session_flag})
+    df = gr_generate({'user_name':user_name, 'generation':generate_config})
 
     return gr.update(value=df, visible=True), get_logs(user_name)
 
@@ -57,6 +59,11 @@ def gr_generate(request_config):
     response = api_get_all_generation_tasks(user_name)
     if not response_checker(response): return     
     df = pd.DataFrame(response['data'])
+    df = reorder_columns(df, ['slot_id', 'generate_filename'])
+    # 2. 【优化点 1】在展示前删除 task_config 列
+    COLUMN_TO_DROP = 'task_config'
+    if COLUMN_TO_DROP in df.columns:
+        df = df.drop(columns=[COLUMN_TO_DROP])
     return df
 
 # 生成控制---断点续连
@@ -65,8 +72,10 @@ def gr_generate_show(user_name, session_flag, slot_id):
     功能简介：实现生成功能的断点续连。
     1. 实现增量数据请求，增加数据性能(v24.6.4)
     """
-
-    gen_status, filename, generation_status = get_gen_status(user_name, slot_id)
+    stop_event: threading.Event = session_flag['stop_event']
+    stop_event.clear() # 开始时清除信号
+    
+    _, filename, generation_status = get_gen_status(user_name, slot_id)
     session_flag['generation_window'] = True
 
     if not watchdogs(user_name, slot_id):
@@ -74,8 +83,10 @@ def gr_generate_show(user_name, session_flag, slot_id):
         yield update_process_bar(generation_status), gr.update(value=[], visible=True), get_logs(user_name)
         return
 
+    is_closing = False
     cache_response_content = WindowData(500)
-    while watchdogs(user_name, slot_id) and session_flag['generation_window']:
+    while watchdogs(user_name, slot_id) and session_flag['generation_window'] and not stop_event.is_set():
+
         _, _, generation_status = get_gen_status(user_name, slot_id)
         # 状态保险丝：防止后端死掉后状态未改变(10s数据状态未改变，强制反转abort和status)
         # 增量数据请求
@@ -84,8 +95,25 @@ def gr_generate_show(user_name, session_flag, slot_id):
         # 数据累积
         cache_response_content.add_data(response_content['data'])
         yield update_process_bar(generation_status), gr.update(value=cache_response_content.data, visible=True), get_logs(user_name)
-        time.sleep(2)
+        # time.sleep(0.1)
+        # 【核心修改点】使用 Event.wait(2)
+        if stop_event.wait(2): # 等待 2 秒，但可被中断
+            is_closing = True
+            break
         if generation_status['status'] == 'finish': break
+        if is_closing:
+            stop_event.clear()
+            session_flag['generation_window'] = False # 确保标志更新
+            
+            gr.Warning("实时显示窗口已关闭。")
+            
+            # 返回一个最小化、不可见的更新，避免 I/O 冲突
+            yield (
+                update_process_bar(generation_status, visible=False), 
+                gr.update(value=[], visible=False), 
+                get_logs(user_name)
+            )
+            return # 立即退出生成器 
     
     if generation_status['error_code'] != '':
         gr.Warning('[ 失败 ] '+ generation_status['error_code'])
@@ -95,11 +123,24 @@ def gr_generate_show(user_name, session_flag, slot_id):
     response_content = api_get_argu_data(user_name, 'generation', filename, cache_response_content.total, 'type', 'generated_data')
     if response_content['code'] != 200: response_content['data'] = []
     cache_response_content.add_data(response_content['data'])
+    
+    
     yield update_process_bar(generation_status, visible=session_flag['generation_window']), gr.update(value=cache_response_content.data, visible=session_flag['generation_window']), get_logs(user_name)
 
+
 # 生成控制----关闭实时进度显示窗口
-def close_generation_window(session_flag):
+def close_generation_window(session_flag: Dict[str, Any]):
+    
+    stop_event: threading.Event = session_flag['stop_event']
+    
+    # 1. 设置标志 (联动)
     session_flag["generation_window"] = False
+    
+    # 2. 触发 Event (中断)
+    stop_event.set()
+    
+    # 返回更新后的 State，完成 Gradio 的 State 更新要求
+    return session_flag
 
 # 生成控制---中断
 def make_interrupt(user_name, func_typ):
@@ -122,40 +163,81 @@ def make_interrupt(user_name, func_typ):
             return True
 
 # 任务管理--全任务请求
-def slot_first(df):
+def reorder_columns(df, first_columns_list:list):
+    """
+    根据给定的列表重新排列 DataFrame 的列，将列表中的列放在最前面，
+    且保持列表中列的相对顺序。
+    
+    Args:
+        df (pd.DataFrame): 待处理的 DataFrame。
+        first_columns_list (list): 应该放在最前面的列名列表。
+        
+    Returns:
+        pd.DataFrame: 列已重排的 DataFrame。
+    """
+    
     # 1. 获取所有当前列名
     current_columns = df.columns.tolist()
-    # 2. 确定要放在最前面的列
-    first_column = 'slot_id' # 替换为 'slot_id' 如果这是您实际的列名
-    # 3. 从当前列中移除目标列
-    other_columns = [col for col in current_columns if col != first_column]
+
+    # 如果 DataFrame 为空，或当前没有列，直接返回
+    if df.empty or not current_columns:
+        return df 
+
+    # 2. 确定实际存在的、需要前置的列
+    # 筛选出 first_columns_list 中在 df.columns 中实际存在的列
+    target_columns = [col for col in first_columns_list if col in current_columns]
+    
+    # 3. 确定剩余的列
+    # 从当前列中移除所有目标列
+    other_columns = [col for col in current_columns if col not in target_columns]
+    
     # 4. 构建新的列顺序：目标列 + 其他列
-    new_column_order = [first_column] + other_columns
+    # target_columns 已经保持了 first_columns_list 的顺序
+    new_column_order = target_columns + other_columns
+    
     # 5. 应用新的列顺序到 DataFrame
+    # 注意：如果 df 是空的，我们应该已经在步骤 1 返回了，所以这里是安全的。
     df_reordered = df[new_column_order]
+    
     return df_reordered
+# 获取全局任务
 def get_all_tasks(user_name):
     response = api_get_all_generation_tasks(user_name)
     if not response_checker(response): return     
     df = pd.DataFrame(response['data'])
-    df_reordered = slot_first(df)
-    return gr.update(value=df_reordered, visible=True) 
+        
+    if response['data']:
+        df = reorder_columns(df, ['slot_id', 'generate_filename'])
+        # 2. 【优化点 1】在展示前删除 task_config 列
+        COLUMN_TO_DROP = 'task_config'
+        if COLUMN_TO_DROP in df.columns:
+            df = df.drop(columns=[COLUMN_TO_DROP])
+            
+    return gr.update(value=df, visible=True) 
 
 # 任务管理--任务id列表
 def get_task_list(user_name):
     response = api_get_all_generation_tasks(user_name)
     if not response_checker(response): return 
     df = pd.DataFrame(response['data'])
-    return gr.update(choices=df['slot_id'].to_list(), value=None)
+    if response['data']:
+        return gr.update(choices=df['slot_id'].to_list(), value=None)
+    return gr.update(choices=[], value=None)
 
 # 任务管理--指定任务信息展示
 def get_task_info(user_name, task_id):
     response = api_get_all_generation_tasks(user_name)
     if not response_checker(response): return 
     df = pd.DataFrame(response['data'])
-    df = df.loc[df['slot_id'] == task_id]
-    df_reordered = slot_first(df)
-    return gr.update(value=df_reordered, visible=True)
+    if response['data']:
+        df = df.loc[df['slot_id'] == task_id]
+        df = reorder_columns(df, ['slot_id', 'generate_filename'])
+        # 3. 【优化点 2】在展示前删除 task_config 列
+        COLUMN_TO_DROP = 'task_config'
+        if COLUMN_TO_DROP in df.columns:
+            df = df.drop(columns=[COLUMN_TO_DROP])
+            
+    return gr.update(value=df, visible=True)
 ## ------------ 模板预览 -----------------
 # 模板预览----fewshot
 def gr_generate_query(user_name, seed_name, template_name, FSG_min, FSG_max, FSG_typ, FSG_template_map, FSG_sep_map, FSG_prompt_map, FSG_response_map):
@@ -200,7 +282,7 @@ def gr_generate_ba_query(user_name, template_name, seed_name, BA_template_map, B
     seed_content = response['data']
     samples_str = [seed_content[0][x] for x in BA_prompt_map]
     query = replace_sample_str(template_content[BA_template_map], samples_str)
-    # query = template_content[BA_template_map].format(samples_str=seed_content[0][BA_prompt_map])
+
     return query
 
 # 模板预览 ------- 检测模板拼接是否正常
@@ -496,6 +578,24 @@ def pause_task(user_name, slot_id):
     else:
         gr.Warning(f'任务{slot_id}暂停失败')
         api_logs_write(user_name, f'[{__name__}] 任务{slot_id}暂停失败')
+    return
+
+# pxh 11-26 继续任务
+def continue_task(user_name, slot_id):
+    """
+    功能简介：调用 API 接口，继续指定 slot_id 的任务。
+    """
+    # 假设存在一个用于继续任务的 API 函数
+    response = api_task_continue(user_name, slot_id) 
+    
+    if response['code'] == 200:
+        gr.Info(f'任务{slot_id}已开始继续')
+        api_logs_write(user_name, f'[{__name__}] 任务{slot_id}已开始继续')
+    else:
+        # 可以根据实际返回的错误信息优化提示
+        gr.Warning(f'任务{slot_id}继续失败')
+        api_logs_write(user_name, f'[{__name__}] 任务{slot_id}继续失败')
+        
     return
 
 # wyh 删除任务

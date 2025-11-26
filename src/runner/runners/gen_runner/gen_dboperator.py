@@ -1,6 +1,7 @@
 import copy, logging
 from typing import Union
 from pymongo import MongoClient
+from pymongo.collection import Collection
 from dependencies import get_db
 from data_model import DBOperator, GENERATION_STATUS
 
@@ -70,192 +71,167 @@ def data_delete_std(user_name: str, db_type: str, name: str, filedname:Union[Non
     except:
         return {'code':500, 'data':'', 'message':'数据库操作失败'}
 
-# 用于管理用户状态空间中TCB内容的
-# class TaskSlotManager:
-#     """任务槽位管理器 - 简化版（不复用TCB）"""
+# 添加位图管理器
+class TaskBitmapManager:
+    """
+    任务位图管理器。用于在 MongoDB 文档中嵌入式管理任务的完成状态位图。
+    适用于任务总数在 50 万左右的场景 (~62.5 KB 数据)。
     
-#     def __init__(self, db, user_name, max_total_slots=MAX_TASK_SLOTS, max_concurrent_tasks=MAX_CONCURRENT_TASKS):
-#         self.db = db
-#         self.user_name = user_name
-#         self.collections = self.db['init']
-#         self.MAX_TOTAL_SLOTS = max_total_slots    # 最大槽位总数
-#         self.MAX_CONCURRENT_TASKS = max_concurrent_tasks  # 最大并发任务数
-#         self.ACTIVE_STATUSES = {'ready', 'running'}  # 活跃任务状态
+    注意：为了性能和 MongoDB 限制，位图更新采用先读后写 ($set) 的方式，
+          在高并发下可能存在更新丢失的风险，需要调用方保证互斥或使用版本号。
+    """
+    # MongoDB 集合名和字段名
+    USER_COLLECTION_NAME = 'init'
+    TASK_SLOTS_FIELD = 'task_slots'
+    BITMAP_FIELD = 'bitmap'
     
-#     def init_task_slots(self):
-#         """初始化用户的任务槽位空间（原设计方式）"""
-#         user_doc = self.collections.find_one({'name': self.user_name})
+    def __init__(self, db, user_name: str):
+        """
+        初始化管理器。
+        :param db: MongoDB 数据库连接对象。
+        :param user_name: 当前操作的用户名。
+        """
+        self.db = db
+        self.user_name = user_name
+        self.user_collection: Collection = self.db[self.USER_COLLECTION_NAME]
         
-#         if not user_doc or 'task_slots' not in user_doc:
-#             # 初始化空的任务槽位列表
-#             self.collections.update_one(
-#                 {'name': self.user_name},
-#                 {"$set": {'task_slots': []}},
-#                 upsert=True
-#             )
+    def _get_slot_document(self, slot_id: int):
+        """
+        获取包含特定 slot_id 的任务槽文档。
+        """
+        projection = {
+            '_id': 0,
+            self.TASK_SLOTS_FIELD: {'$elemMatch': {'slot_id': slot_id}}
+        }
+        document = self.user_collection.find_one({'name': self.user_name}, projection)
+        
+        if document and document.get(self.TASK_SLOTS_FIELD):
+            return document[self.TASK_SLOTS_FIELD][0]
+        return None
 
-#     def _get_next_slot_id(self):
-#         """获取下一个可用的slot_id（原设计方式：通过查找最大值）"""
-#         user_doc = self.collections.find_one({'name': self.user_name})
-#         if user_doc and 'task_slots' in user_doc and user_doc['task_slots']:
-#             # 找到当前最大的slot_id并加1
-#             max_id = max(slot['slot_id'] for slot in user_doc['task_slots'])
-#             return max_id + 1
-#         return 1  # 如果没有槽位，从1开始
-    
-#     def _clean_old_slots(self, required_slots=1):
-#         """按需清理槽位"""
-#         user_doc = self.collections.find_one({'name': self.user_name})
-#         if not user_doc or 'task_slots' not in user_doc:
-#             return 0
+    # TODO 这里地方需要添加额外初始化字段，同时该操作应该是调度器来完成的
+    def initialize_bitmap(self, slot_id: int, total: int):
+        """
+        初始化或清空任务槽的位图。
+        :param slot_id: 任务槽 ID。
+        :param total: 任务总数 (数据的总行数)。
+        """
+        required_bytes = (total + 7) // 8  # 向上取整计算所需字节数
+        empty_bitmap = b'\x00' * required_bytes
         
-#         task_slots = user_doc['task_slots']
-#         total_slots = len(task_slots)
+        # 将 process 字段清零，并将位图设置为全 0 字节块
+        update_result = self.user_collection.update_one(
+            {'name': self.user_name, f'{self.TASK_SLOTS_FIELD}.slot_id': slot_id},
+            {
+                '$set': {
+                    f'{self.TASK_SLOTS_FIELD}.$.process': 0,
+                    f'{self.TASK_SLOTS_FIELD}.$.{self.BITMAP_FIELD}': empty_bitmap
+                }
+            }
+        )
+        return update_result.modified_count > 0
+
+    def set_completed_batch(self, slot_id: int, indices: list[int]):
+        """
+        批量更新 task_slots 中的 process 计数，并更新 bitmap_bytes。
         
-#         slots_to_clean = max(0, (total_slots + required_slots) - self.MAX_TOTAL_SLOTS)
-#         if slots_to_clean <= 0:
-#             return 0
+        :param slot_id: 任务槽 ID。
+        :param indices: 已完成数据的索引列表 (0-based)。
+        """
         
-#         # 分类槽位
-#         active_slots = []
-#         cleanable_slots = []
+        if not indices:
+            return True # 无需更新，返回成功
+
+        # 1. 从 DB 拉取当前任务槽的数据和位图
+        slot_data = self._get_slot_document(slot_id)
+        if not slot_data:
+            return 0
         
-#         for slot in task_slots:
-#             slot_status = slot.get('status', 'idle')
-#             if slot_status in self.ACTIVE_STATUSES:
-#                 active_slots.append(slot)
-#             else:
-#                 cleanable_slots.append(slot)
+        current_bytes = slot_data.get(self.BITMAP_FIELD, b'')
+        byte_array = bytearray(current_bytes)
         
-#         if len(cleanable_slots) < slots_to_clean:
-#             return 0
+        max_index = max(indices) if indices else -1
+        required_length = (max_index // 8) + 1
         
-#         # 清理最旧的槽位
-#         cleanable_slots_sorted = sorted(
-#             cleanable_slots,
-#             key=lambda x: x.get('create_time', datetime.min)
-#         )
-#         slots_to_keep_cleanable = cleanable_slots_sorted[slots_to_clean:]
+        # 2. 确保 byte_array 长度足够 (防止索引超出当前位图长度)
+        if len(byte_array) < required_length:
+            byte_array.extend(b'\x00' * (required_length - len(byte_array)))
+
+        # 3. 批量在应用层修改位图并计算总增量
+        total_inc_value = 0
         
-#         # 合并并更新
-#         slots_to_keep = active_slots + slots_to_keep_cleanable
-#         slots_to_keep_sorted = sorted(slots_to_keep, key=lambda x: x['slot_id'])
+        # 遍历所有待标记的索引
+        for index in indices:
+            byte_offset = index // 8
+            bit_offset = index % 8
+            mask = 1 << bit_offset
+
+            # 检查索引是否有效（应在生成器端保证，这里作为防御性检查）
+            if byte_offset >= len(byte_array):
+                # 如果索引超出最大可能长度，说明 total 参数设置错误，跳过
+                continue 
+
+            # 检查该位是否已被设置 (判断是否是新增完成)
+            is_newly_completed = not (byte_array[byte_offset] & mask)
+            
+            if is_newly_completed:
+                byte_array[byte_offset] |= mask  # 设置位
+                total_inc_value += 1             # 统计新增完成的数量
         
-#         self.collections.update_one(
-#             {'name': self.user_name},
-#             {"$set": {
-#                 'task_slots': slots_to_keep_sorted,
-#                 'update_time': datetime.now()
-#             }}
-#         )
+        # 4. 一次性原子更新 DB: $inc 和 $set 在一次操作中更新
+        # 只有当有新完成的数据时才需要写入 DB
+        if total_inc_value > 0 or len(indices) > 0:
+            update_result = self.user_collection.update_one(
+                {'name': self.user_name, f'{self.TASK_SLOTS_FIELD}.slot_id': slot_id},
+                {
+                    # 累加新增完成的数量
+                    '$inc': {f'{self.TASK_SLOTS_FIELD}.$.process': total_inc_value}, 
+                    # $set 整个修改后的位图
+                    '$set': {f'{self.TASK_SLOTS_FIELD}.$.{self.BITMAP_FIELD}': bytes(byte_array)} 
+                }
+            )
+            return update_result.modified_count > 0
         
-#         return slots_to_clean
-    
-#     def can_create_new_task(self):
-#         """检查是否可以创建新任务"""
-#         user_doc = self.collections.find_one({'name': self.user_name})
-#         if not user_doc or 'task_slots' not in user_doc:
-#             return True
+        return True # 所有索引都已标记完成
+
+    def get_incomplete_indices(self, slot_id: int, total: int, limit: int = 0) -> list[int]:
+        """
+        根据位图找到未生成的数据索引。
+            :param slot_id: 任务槽 ID。
+            :param total: 任务总数。
+            :param limit: 最多返回的索引数量 (0 表示不限制)。
+            :return: 未完成数据的索引列表。
+        """
+        slot_data = self._get_slot_document(slot_id)
+        if not slot_data:
+            return []
         
-#         active_count = sum(
-#             1 for slot in user_doc['task_slots'] 
-#             if slot.get('status') in self.ACTIVE_STATUSES
-#         )
+        bitmap_bytes = slot_data.get(self.BITMAP_FIELD, b'')
+        incomplete_indices = []
         
-#         return active_count < self.MAX_CONCURRENT_TASKS
-    
-#     def create_new_task(self, task_id, template_name=None, seed_name=None, generate_filename=None):
-#         """创建新槽位并直接初始化任务信息（不复用）"""
-#         # 1. 检查并发限制
-#         if not self.can_create_new_task():
-#             return None
-        
-#         # 2. 清理空间
-#         self._clean_old_slots(required_slots=1)
-        
-#         # 3. 检查是否有空间
-#         user_doc = self.collections.find_one({'name': self.user_name})
-#         current_count = len(user_doc.get('task_slots', [])) if user_doc else 0
-        
-#         if current_count >= self.MAX_TOTAL_SLOTS:
-#             return None
-        
-#         # 4. 创建新槽位
-#         slot_id = self._get_next_slot_id()
-#         current_time = datetime.now()
-        
-#         new_slot = copy.deepcopy(TCB)
-#         new_slot.update({
-#             "slot_id": slot_id,
-#             "task_id": task_id,
-#             "status": "ready",  # 直接设为就绪状态
-#             "template_name": template_name,
-#             "seed_name": seed_name,
-#             "generate_filename": generate_filename,
-#             "create_time": current_time,
-#             "last_active_time": current_time,
-#             "update_time": current_time
-#         })
-        
-#         # 5. 插入新槽位
-#         self.collections.update_one(
-#             {'name': self.user_name},
-#             {
-#                 "$push": {'task_slots': new_slot},
-#                 "$set": {'update_time': datetime.now()}
-#             }
-#         )
-        
-#         return slot_id
-    
-#     # --- 保留的核心方法 ---
-#     def update_slot(self, slot_id, **kwargs):
-#         """更新槽位字段"""
-#         update_data = {
-#             f'task_slots.$.{k}': v for k, v in kwargs.items()
-#         }
-#         update_data['task_slots.$.last_active_time'] = datetime.now()
-#         update_data['task_slots.$.update_time'] = datetime.now()
-        
-#         self.collections.update_one(
-#             {'name': self.user_name, 'task_slots.slot_id': slot_id},
-#             {'$set': update_data}
-#         )
-    
-#     def get_slot_info(self, slot_id):
-#         """获取槽位信息"""
-#         user_doc = self.collections.find_one({'name': self.user_name})
-#         if user_doc and 'task_slots' in user_doc:
-#             for slot in user_doc['task_slots']:
-#                 if slot.get('slot_id') == slot_id:
-#                     return slot
-#         return None
-    
-#     def get_all_slots(self):
-#         """获取所有槽位"""
-#         user_doc = self.collections.find_one({'name': self.user_name})
-#         return user_doc.get('task_slots', []) if user_doc else []
-    
-#     def delete_slot(self, slot_id):
-#         """删除指定槽位"""
-#         self.collections.update_one(
-#             {'name': self.user_name},
-#             {
-#                 '$pull': {'task_slots': {'slot_id': slot_id}},
-#                 '$set': {'update_time': datetime.now()}
-#             }
-#         )
-    
-#     def get_active_tasks(self):
-#         """获取活跃任务"""
-#         user_doc = self.collections.find_one({'name': self.user_name})
-#         if not user_doc or 'task_slots' not in user_doc:
-#             return []
-        
-#         return [
-#             slot for slot in user_doc['task_slots'] 
-#             if slot.get('status') in self.ACTIVE_STATUSES
-#         ]
+        # 1. 遍历已存储的位图字节
+        for byte_index, byte_value in enumerate(bitmap_bytes):
+            for bit_offset in range(8):
+                i = byte_index * 8 + bit_offset
+                
+                # 检查是否已达到总数或限制
+                if i >= total or (limit > 0 and len(incomplete_indices) >= limit):
+                    break 
+
+                # 检查位是否为 0 (未完成)
+                if not (byte_value & (1 << bit_offset)):
+                    incomplete_indices.append(i)
+            
+            if i >= total or (limit > 0 and len(incomplete_indices) >= limit):
+                break
+
+        # 2. 处理位图末尾之外，但仍在 total 范围内的索引 (如果 total > len(bitmap_bytes)*8)
+        current_max_index = len(bitmap_bytes) * 8
+        while current_max_index < total and (limit == 0 or len(incomplete_indices) < limit):
+            incomplete_indices.append(current_max_index)
+            current_max_index += 1
+            
+        return incomplete_indices
         
 from datetime import datetime
 
@@ -266,6 +242,7 @@ class TCBOperator:
         self.db = db
         self.user_name = user_name
         self.collections = self.db['init']
+        self.bitmap_manager = TaskBitmapManager(db, user_name)
     
     def _find_tcb_index(self, task_id: str) -> int:
         """查找TCB在列表中的索引位置"""
@@ -413,18 +390,11 @@ class GenDBOperator(DBOperator):
     """
     def __init__(self, user_name):
         super().__init__(user_name)
-        # self.db_status_init()
-        # 初始化槽位管理器
-        # self.slot_manager = TaskSlotManager(
-        #     db=self.db,
-        #     user_name=self.user_name,
-        # )
+
         self.tcb_op = TCBOperator(
             db=self.db,
             user_name=self.user_name
         )
-        # 确保槽位已初始化
-        # self.slot_manager.init_task_slots()
 
     def db_get_template(self, template_name):
         collections = self.db[self.user_name]['generation']
@@ -437,6 +407,35 @@ class GenDBOperator(DBOperator):
         功能简介：读取种子文件中的内容，添加大数据读取。
         '''
         return get_content(self.user_name, 'dataset_info', seed_name, self.db, limit=limit)
+
+    def db_fetch_seed_data_by_indices(self, seed_name: str, indices: list[int]):
+        """
+        根据索引列表从数据源获取数据，不再兼容小数据模式！！
+        优化：这里只取数据，不带元信息。
+        """
+        tab = 'dataset_info'
+        seed_info_collection = self.db[self.user_name][tab]
+        
+        # 1. 查找种子元信息
+        result = seed_info_collection.find_one({'name': seed_name}, {'_id': 0})
+        if not result:
+            return []
+
+        # 获取 large_collection 名称（简化处理）
+        large_collection_name = result['content'] 
+        large_collection = self.db[self.user_name]['large'][large_collection_name]
+
+        # 使用 $in 查询指定的索引
+        find_query = {'index': {'$in': indices}}
+        
+        # 排序和投影
+        large_data_cursor = large_collection.find(
+            find_query, 
+            {'_id': 0, 'content': 1, 'index': 1}
+        ).sort('index', 1) 
+        
+        # 组装结果
+        return [doc['content'] for doc in large_data_cursor]
 
     def db_set_generated(self, generate_filename, is_large=False):
         '''
@@ -454,27 +453,51 @@ class GenDBOperator(DBOperator):
 
         collection = self.db[self.user_name]['large']['generated_data'][generate_filename]
 
+    def db_append_sample(self, sample, generate_filename, slot_id, idx=0):
+        '''
+        功能简介：单条数据写入数据库
+        备注：11-25，不再支持小数据存储方式！！！其不方便断点续连位图处理
+        '''
+        collections = self.db[self.user_name]['large']['generated_data'][generate_filename]
+        data = {'name':generate_filename, 'line_number':idx, 'content':sample}
+        collections.insert_one(data)
+        self.tcb_op.bitmap_manager.set_completed_batch(slot_id, [idx])
+            
+    def db_append_samples_batch(self, 
+                                samples: list[dict], 
+                                generate_filename: str, 
+                                indices: list[int],
+                                slot_id: int) -> bool:
+        """
+        【新增核心方法】批量写入生成数据并批量更新位图。
+        
+        :param samples: 要写入的数据列表（每个元素包含 'prompt' 和 'response'）。
+        :param indices: 对应样本的原始索引列表。
+        :return: 成功返回 True。
+        """
+        if not samples or len(samples) != len(indices):
+            return False
 
-    def db_append_sample(self, sample, generate_filename, filedname=None, filedvalue=None, is_large=False, idx=0):
-        if not is_large:
-            collections = self.db[self.user_name]['generation']
-
-            if not filedname or not filedvalue:
-                collections.update_one(
-                    {'name': generate_filename}, 
-                    {"$push": {"content": sample}}, 
-                    upsert=True
-                )
-            else:
-                collections.update_one(
-                    {'name': generate_filename, filedname: filedvalue}, 
-                    {"$push": {"content": sample}}, 
-                    upsert=True
-                )
-        else:
+        try:
+            # 大数据模式：使用 insert_many 实现高效批量写入
             collections = self.db[self.user_name]['large']['generated_data'][generate_filename]
-            data = {'name':generate_filename, 'line_number':idx, 'content':sample}
-            collections.insert_one(data)
+            
+            documents_to_insert = [
+                {'index': idx, 'content': sample}
+                for idx, sample in zip(indices, samples)
+            ]
+            
+            collections.insert_many(documents_to_insert)
+
+            self.tcb_op.bitmap_manager.set_completed_batch(slot_id, indices)
+            
+            return True
+
+        except Exception as e:
+            # 记录写入或位图更新失败的日志
+            logger.error(f"批量写入数据或更新位图失败: {str(e)}")
+            # 注意：这里需要考虑事务或回滚，但对于简单的任务控制，通常选择失败即终止。
+            return False
 
     def db_set_meta(self, generate_filename, filedname=None, filedvalue=None):
         '''
@@ -510,15 +533,6 @@ class GenDBOperator(DBOperator):
             {"$set": meta_info}, 
             upsert=True
         )
-        
-    # def db_status_set(self, key, value):
-    #     collections = self.db['init']
-    #     collections.update_one({'name':self.user_name}, {"$set":{f'generation_status.{key}':value}})
-
-    # def db_status_get(self, key):
-    #     collections = self.db['init']
-    #     status = collections.find_one({"name":self.user_name})
-    #     return status['generation_status'][key]
     
     def db_add_heart(self, heart):
         '''
@@ -527,246 +541,6 @@ class GenDBOperator(DBOperator):
         collections = self.db['init']
         # heart = collections.find_one({"name":self.user_name})['generation_status']['heart']
         collections.update_one({'name':self.user_name}, {"$set":{f'generation_status.heart':heart}})
-
-# class GenDBOperator(DBOperator):
-#     def __init__(self, user_name, template_name, seed_name, generate_filename):
-#         super().__init__(user_name)
-#         self.template_name = template_name 
-#         self.seed_name = seed_name
-#         self.generate_filename = generate_filename
-
-#     def db_get_template(self):
-#         if self.template_name:
-#             collections = self.db[self.user_name]['generation']
-#             template = collections.find_one({'name':self.template_name})
-#             return template['content']
-#         else:
-#             self.db_status_set('abort', '1')
-#             return None
-
-#     def db_get_seed_count(self):
-#         """
-#         优化：直接读取元信息中的total_nums（种子总条数）
-#         从 user_name.generation 集合中，type=seed且name=seed_name的文档中获取total_nums
-#         """
-#         if not self.seed_name:
-#             logger.warning(f"[GenDBOperator] 用户{self.user_name}的seed_name为空，无法获取种子总数")
-#             return 0
-        
-#         try:
-#             # 1. 查询种子的元文档（type=seed，name=seed_name）
-#             generation_col = self.db[self.user_name]['generation']
-#             search_condition = {
-#                 'name': self.seed_name,
-#                 'type': 'seed'  # 明确匹配type=seed的文档
-#             }
-#             # 只需要返回total_nums字段，排除其他字段（提升查询效率）
-#             meta_doc = generation_col.find_one(
-#                 search_condition,
-#                 {'_id': 0, 'total_nums': 1}  # 只取total_nums
-#             )
-
-#             # 2. 处理查询结果
-#             if not meta_doc:
-#                 logger.warning(f"[GenDBOperator] 用户{self.user_name}未找到种子元文档（name={self.seed_name}, type=seed）")
-#                 return 0
-            
-#             # 3. 提取total_nums（确保是整数，默认-1）
-#             total_nums = meta_doc.get('total_nums', -1)
-#             if not isinstance(total_nums, int) or total_nums < 0:
-#                 logger.warning(f"[GenDBOperator] 种子元文档的total_nums异常（值={total_nums}），使用默认值0")
-#                 total_nums = 0
-
-#             logger.info(f"[GenDBOperator] 从元信息读取种子总数：{total_nums}（user={self.user_name}, seed={self.seed_name}）")
-#             return total_nums
-        
-#         except Exception as e:
-#             logger.error(f"[GenDBOperator] 获取种子总数失败：{e}", exc_info=True)
-#             return 0
-
-
-#     def db_get_seed(self, limit=0):
-#         '''
-#         version: 24.5.13
-#         功能简介：读取种子文件中的内容，添加大数据读取。
-#         '''
-#         if self.seed_name:
-#             return get_content(self.user_name, 'dataset_info', self.seed_name, self.db, limit=limit)
-#         else:
-#             self.db_status_set('abort', '1')
-#             return None
-    
-#     def db_get_seed_batch(self, skip=0, limit=0):
-#         """
-#         分批读取种子数据（兼容普通存储和大数据存储）
-#         :param skip: 跳过的条数（从0开始，默认0）
-#         :param limit: 每批读取的最大条数（0表示读取从skip到末尾的所有数据）
-#         :return: 当前批次的种子数据列表（单条数据格式与原db_get_seed返回一致）
-#         """
-#         if not self.seed_name:
-#             logger.warning(f"[GenDBOperator] 用户{self.user_name}的seed_name为空，无法读取种子批次")
-#             return []
-        
-#         try:
-#             # 1. 获取种子的元文档（包含存储类型和内容位置）
-#             generation_col = self.db[self.user_name]['generation']
-#             search_condition = {
-#                 'name': self.seed_name,
-#                 'type': 'seed'  # 明确匹配type=seed的元文档
-#             }
-#             # 只获取必要的字段：is_large（存储类型）、content（内容位置）
-#             meta_doc = generation_col.find_one(
-#                 search_condition,
-#                 {'_id': 0, 'is_large': 1, 'content': 1}
-#             )
-            
-#             if not meta_doc:
-#                 logger.warning(f"[GenDBOperator] 未找到种子元文档（user={self.user_name}, seed={self.seed_name}, type=seed）")
-#                 return []
-            
-#             # 2. 解析存储类型和内容位置
-#             is_large = meta_doc.get('is_large', False)
-#             content_key = meta_doc.get('content', '')  # 普通存储：content是列表；大数据存储：content是集合名
-#             current_batch = []  # 存储当前批次的结果
-            
-#             # 3. 处理limit=0的情况（读取从skip到末尾的所有数据）
-#             #   先获取总条数，避免普通存储时切片越界
-#             total_nums = self.db_get_seed_count()  # 复用之前的方法获取总条数
-#             if limit <= 0:
-#                 limit = max(0, total_nums - skip)  # 总条数 - 已跳过 = 剩余需读取的条数
-            
-#             # 4. 按存储类型分批读取
-#             if is_large:
-#                 # 大数据存储：种子数据在 username.large.seed.[content_key] 集合中
-#                 # 对应get_content中"large_collection = db[user_name]['large'][sub_type][result['content']]"（sub_type=seed）
-#                 large_col = self.db[self.user_name]['large']['seed'][content_key]
-                
-#                 # 分页查询：跳过skip条，最多取limit条，只返回content字段
-#                 cursor = large_col.find(
-#                     {},  # 无查询条件（取所有数据）
-#                     {'_id': 0, 'content': 1}  # 只保留content字段，排除_id
-#                 ).skip(skip).limit(limit)
-                
-#                 # 提取content字段组成列表（与普通存储格式对齐）
-#                 current_batch = [doc['content'] for doc in cursor]
-            
-#             else:
-#                 # 普通存储：种子数据在元文档的content列表中
-#                 full_content = meta_doc.get('content', [])  # 普通存储的种子列表
-                
-#                 # 计算切片范围（避免越界）
-#                 start = max(0, skip)
-#                 end = start + limit
-#                 current_batch = full_content[start:end]  # 切片获取当前批次
-            
-#             logger.info(
-#                 f"[GenDBOperator] 种子批次读取完成（user={self.user_name}, seed={self.seed_name}, "
-#                 f"skip={skip}, limit={limit}, 实际条数={len(current_batch)}）"
-#             )
-#             return current_batch
-        
-#         except Exception as e:
-#             logger.error(
-#                 f"[GenDBOperator] 种子批次读取失败（user={self.user_name}, seed={self.seed_name}, "
-#                 f"skip={skip}, limit={limit}）：{e}",
-#                 exc_info=True
-#             )
-#             return []
-
-#     def db_set_generated(self, is_large=False):
-#         '''
-#         version: 24.6.3
-#         功能简介：删除旧生成数据，创建空的生成数据空间。支持大数据
-#         '''
-#         collections = self.db[self.user_name]['generation']
-#         # 删除生成的旧数据
-#         data_delete_std(self.user_name, 'generation', self.generate_filename, 'type', 'generated_data', 'generated_data', db=self.db)
-#         # 创建生成存储空间
-#         content = [] if not is_large else self.generate_filename
-#         collections.update_one(
-#             {'name':self.generate_filename, "type":"generated_data"}, 
-#             {"$set":{"content":content, 'is_large':is_large, "total_nums":0, "columns":[]}}, upsert=True)
-
-#         collection = self.db[self.user_name]['large']['generated_data'][self.generate_filename]
-
-
-#     def db_append_sample(self, sample, filedname=None, filedvalue=None, is_large=False, idx=0):
-#         if not is_large:
-#             collections = self.db[self.user_name]['generation']
-
-#             if not filedname or not filedvalue:
-#                 collections.update_one(
-#                     {'name': self.generate_filename}, 
-#                     {"$push": {"content": sample}}, 
-#                     upsert=True
-#                 )
-#             else:
-#                 collections.update_one(
-#                     {'name': self.generate_filename, filedname: filedvalue}, 
-#                     {"$push": {"content": sample}}, 
-#                     upsert=True
-#                 )
-#         else:
-#             collections = self.db[self.user_name]['large']['generated_data'][self.generate_filename]
-#             data = {'name':self.generate_filename, 'line_number':idx, 'content':sample}
-#             collections.insert_one(data)
-
-#     def db_set_meta(self, filedname=None, filedvalue=None):
-#         '''
-#         功能简介：实现数据的元信息添加。使得生成和数据上传的数据结构一致。
-#         元信息包括：数据名(name),大数据存储标志(is_large),数据总数(total_nums),数据列名列表(columns)共4个元信息。
-#         备注： 1.添加大数据元信息的计算。(v24.6.4)
-#         '''
-#         # 1. 准备数据
-#         collections = self.db[self.user_name]['generation']
-
-#         # 2. 元信息计算
-#         if not filedname or not filedvalue:
-#             search_condition = {'name': self.generate_filename}
-#         else:
-#             search_condition = {'name': self.generate_filename, filedname: filedvalue}
-
-#         data = collections.find_one(search_condition, {'_id':0})
-#         is_large = data['is_large']
- 
-#         if not is_large:
-#             total_nums = len(data['content'])
-#         else:
-#             collections_large = self.db[self.user_name]['large']['generated_data'][self.generate_filename]
-#             total_nums = collections_large.count_documents({})
-
-#         meta_info = {
-#             "total_nums": total_nums,
-#             "columns":['prompt', 'response'],
-#         }
-#         # 3. 插入元信息
-#         collections.update_one(
-#             search_condition,
-#             {"$set": meta_info}, 
-#             upsert=True
-#         )
-        
-#     def db_status_set(self, key, value):
-#         collections = self.db['init']
-#         # collections.update_one({'name':self.user_name}, {"$set":{f'generation_status.{key}':value}})
-#             # 执行更新并获取结果对象
-#         result = collections.update_one(
-#             {'name': self.user_name},  # 查询条件
-#             {"$set": {f'generation_status.{key}': value}}  # 更新内容
-#         )
-
-#     def db_status_get(self, key):
-#         collections = self.db['init']
-#         status = collections.find_one({"name":self.user_name})
-#         return status['generation_status'][key]
-    
-#     def db_add_heart(self, heart):
-#         '''
-#         功能简介：数据生成状态空间心跳。
-#         '''
-#         collections = self.db['init']
-#         # heart = collections.find_one({"name":self.user_name})['generation_status']['heart']
-#         collections.update_one({'name':self.user_name}, {"$set":{f'generation_status.heart':heart}})
 
 def db_userspace_filedvalue(user_name, filedname, item_name):
     '''

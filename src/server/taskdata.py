@@ -19,9 +19,10 @@ TASK_CONTROL_BLOCK = {
     "template_name": "",
     "seed_name": "",
     "generate_filename": "",
-    "heart": "",
+    "heart": 0,
     "update_time": None,
     "create_time": None,
     "last_active_time": None,
-    "logs":""
+    "logs":"",
+    "task_config":{}
 }

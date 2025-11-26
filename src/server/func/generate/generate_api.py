@@ -100,9 +100,12 @@ async def generate_data(gen_config: UserGenRequest, background_tasks: Background
             # 创建新槽位（直接初始化任务信息）
             slot_id = gen_db_operator.slot_manager.create_new_task(
                 task_id=task_id,
+                generate_number=gen_config.generation.generate_number,
                 template_name=gen_config.generation.template_name,
                 seed_name=gen_config.generation.seed_name,
-                generate_filename=gen_config.generation.generate_filename
+                generate_filename=gen_config.generation.generate_filename,
+                # 【新增参数传递】将完整的配置字典传递给 TCB
+                task_config_dict=gen_config.generation.dict()
             )
             
             # 检查槽位创建是否成功
@@ -178,6 +181,95 @@ def monitor_regresstest_content(user_name: str, tab: str, filename: str, data_ty
     except:
         return {'code':500, 'data':'', 'message':'数据库操作失败'}
 
+# 继续任务 11-26
+@router_generate.get("/standard-api/generate/continue/")
+async def generate_continue(user_name: str, slot_id: int):
+    '''
+    功能简介：继续状态为 'failed' 或 'abort' 的任务。
+    1. 检查任务状态，只允许继续 failed/abort 状态的任务。
+    2. 将任务状态设置为 'ready'。
+    3. 重新推入 Redis 队列。
+    '''
+    
+    # 确保 slot_id 是整数，与数据库操作兼容
+    try:
+        slot_id = int(slot_id)
+    except ValueError:
+        return {'code': 400, 'data': '', 'message': 'slot_id 必须是有效的整数。'}
+
+    try:
+        # 实例化数据库操作器 (GenDBOperator 会自动初始化 TaskSlotManager)
+        gen_db_operator = GenDBOperator(user_name=user_name)
+        task_manager = gen_db_operator.slot_manager
+
+        # ====== 1. 检查任务状态和获取任务信息 ======
+        
+        # 使用 TaskSlotManager 的 get_slot_info 获取当前槽位的详细信息
+        task_info = task_manager.get_slot_info(slot_id)
+        
+        if not task_info:
+            logger.warning(f"❌ 用户 {user_name} 槽位 {slot_id} 不存在。")
+            return {'code': 404, 'data': '', 'message': f'槽位 {slot_id} 不存在。'}
+        
+        current_status = task_info.get('status')
+        task_id = task_info.get('task_id')
+        
+        # 检查状态：只有 failed 或 abort 才能继续
+        ALLOWED_STATUSES = ['failed', 'abort']
+        if current_status not in ALLOWED_STATUSES:
+            logger.warning(f"❌ 任务 {slot_id} 状态不允许继续: 当前状态为 {current_status}")
+            return {
+                'code': 403, 
+                'data': '', 
+                'message': f'任务 {slot_id} 当前状态为 {current_status}，只有 {", ".join(ALLOWED_STATUSES)} 状态的任务可以继续。'
+            }
+        
+        # ====== 2. 更新任务状态为 'ready' 并清除位图（断点续连的关键） ======
+        try:
+            # 状态设置为 'ready'
+            task_manager.update_slot(slot_id, status='ready', abort=0, error_code="")        
+            logger.info(f"✅ 任务 {slot_id} 状态已更新为 ready。")
+
+        except Exception as e:
+            logger.error(f"❌ 更新任务 {slot_id} 状态失败: {str(e)}", exc_info=True)
+            return {'code': 500, 'data': '', 'message': f'更新任务状态失败: {str(e)}'}
+
+        # ====== 3. 重新推入 Redis 队列 ======
+        task_config = {
+            "user_name": user_name,
+            "generation": task_info['task_config']
+        }
+        
+        task = {
+            "task_id": task_id,
+            "gen_config": task_config, 
+            "user_name": user_name,
+            "slot_id": slot_id,
+            "create_time": time.time() # 记录重新入队时间
+        }
+        
+        try:
+            # 重新推入队列，等待调度器拉取
+            result = redis_client.lpush(REDIS_QUEUE_KEY, json.dumps(task))
+            logger.info(f"✅ 任务已重新入队: task_id={task_id}, slot_id={slot_id}, 队列长度={result}")
+            
+            return {'code': 200, 'data': {'task_id': task_id, 'slot_id': slot_id}, 'message': '任务已成功继续并重新入队。'}
+            
+        except redis.exceptions.ConnectionError as e:
+            # 入队失败时，将状态恢复到 'failed'
+            task_manager.update_slot(slot_id, status='failed')
+            logger.error(f"❌ Redis 连接失败，任务继续失败: {str(e)}")
+            return {'code': 503, 'data': '', 'message': 'Redis队列服务连接失败，任务继续失败。'}
+        except Exception as e:
+            # 其他入队失败时，将状态恢复到 'failed'
+            task_manager.update_slot(slot_id, status='failed')
+            logger.error(f"❌ 任务重新入队失败: {str(e)}")
+            return {'code': 500, 'data': '', 'message': f'任务重新入队失败: {str(e)}'}
+
+    except Exception as e:
+        logger.error(f"❌ 继续任务处理失败: {str(e)}", exc_info=True)
+        return {'code': 500, 'data': '', 'message': f'继续任务处理失败: {str(e)}'}
+
 # 多插槽任务块获取
 @router_generate.get("/standard-api/monitor/get_all_generation_tasks/")
 def get_all_generation_tasks(
@@ -202,7 +294,19 @@ def get_all_generation_tasks(
         # 3. 提取task_slots（无则返回空列表）
         task_slots = user_doc.get('task_slots', [])
         
-        return {'code': 200, 'data': task_slots, 'message': 'success'} 
+        # 4. **【优化点】** 清理二进制数据字段
+        clean_task_slots = []
+        for slot in task_slots:
+            # 创建一个副本，避免修改原始数据库对象
+            clean_slot = slot.copy() 
+            
+            # 删除不能序列化的字段，假设它叫做 'bitmap'
+            if 'bitmap' in clean_slot:
+                del clean_slot['bitmap']
+
+            clean_task_slots.append(clean_slot)
+        
+        return {'code': 200, 'data': clean_task_slots, 'message': 'success'} 
             
     except Exception as e:
         # 捕获具体异常并记录日志

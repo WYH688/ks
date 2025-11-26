@@ -91,6 +91,15 @@ def api_status_abort(user_name: str, slot_id: str):
     response = requests.get(url)
     return api_reformat(response, '中断请求[standard-api/monitor/abort]失败')
 
+# pxh 继续任务函数
+def api_task_continue(user_name: str, slot_id: str):
+    '''
+    功能简介：发送中断请求
+    '''
+    url = URL + f'standard-api/generate/continue/?user_name={user_name}&slot_id={slot_id}'
+    response = requests.get(url)
+    return api_reformat(response, '中断请求[standard-api/generate/continue]失败')
+
 # wyh 删除任务函数
 def api_task_delete(user_name: str, slot_id: str):
     '''

@@ -19,7 +19,7 @@ def check_params(gen_args, gendboperator):
         gendboperator.db_status_set('err_code', Generator.err_map["-8"])
         return Generator.err_map["-8"]
     # 3. 种子文件未设置
-    elif not gen_args.template_name:
+    elif not gen_args.seed_name:
         gendboperator.db_logs_write(f'[{__name__}] 参数错误 {Generator.err_map["-8"]}')
         gendboperator.db_status_set('err_code', Generator.err_map["-1"])
         return Generator.err_map["-1"]
@@ -50,20 +50,3 @@ def run_datagen(args_user, task_id):
     gen_status = generator.batch_gen_samples_multithread(gen_args.generate_number, gen_args.generate_fault_tolerance, models_config_item['thread_num'], models_config_item['rpm'], models_config_item['sleep_time'], gen_args.extra.BA) 
 
     return gen_status, gendboperator
-
-if __name__=='__main__':
-    config_args ={                 
-        'user_name': 'pxh',
-        'generate_method': 'FewShotGenerator',
-        'template_name': 'generate_templates.json',
-        'seed_name': 'generate_seed.jsonl',
-        'api_type': 'azure', 
-        'api_base': 'https://api.deepseek.com/v1',
-        'api_key': 'xxx',
-        'deployment_name': 'deepseek-chat',
-        'temperature':0.8,
-        'top_p':0.7,
-        'generate_number': 10,
-        'generate_filename':'tmp.txt',
-    }
-    run_datagen(config_args)

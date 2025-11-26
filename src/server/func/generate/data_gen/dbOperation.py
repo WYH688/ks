@@ -5,17 +5,79 @@ from dependencies import get_db, MAX_TASK_SLOTS, MAX_CONCURRENT_TASKS
 from func.utils import get_content
 from func.file.store import data_delete_std
 from taskdata import TASK_CONTROL_BLOCK as TCB
+from pymongo.collection import Collection
 
 db = get_db()
+
+# 添加位图管理器
+class TaskBitmapManager:
+    """
+    任务位图管理器。用于在 MongoDB 文档中嵌入式管理任务的完成状态位图。
+    适用于任务总数在 50 万左右的场景 (~62.5 KB 数据)。
+    
+    注意：为了性能和 MongoDB 限制，位图更新采用先读后写 ($set) 的方式，
+          在高并发下可能存在更新丢失的风险，需要调用方保证互斥或使用版本号。
+    """
+    # MongoDB 集合名和字段名
+    USER_COLLECTION_NAME = 'init'
+    TASK_SLOTS_FIELD = 'task_slots'
+    BITMAP_FIELD = 'bitmap'
+    
+    def __init__(self, db, user_name: str):
+        """
+        初始化管理器。
+        :param db: MongoDB 数据库连接对象。
+        :param user_name: 当前操作的用户名。
+        """
+        self.db = db
+        self.user_name = user_name
+        self.user_collection: Collection = self.db[self.USER_COLLECTION_NAME]
+        
+    def _get_slot_document(self, slot_id: int):
+        """
+        获取包含特定 slot_id 的任务槽文档。
+        """
+        projection = {
+            '_id': 0,
+            self.TASK_SLOTS_FIELD: {'$elemMatch': {'slot_id': slot_id}}
+        }
+        document = self.user_collection.find_one({'name': self.user_name}, projection)
+        
+        if document and document.get(self.TASK_SLOTS_FIELD):
+            return document[self.TASK_SLOTS_FIELD][0]
+        return None
+
+    # TODO 这里地方需要添加额外初始化字段，同时该操作应该是调度器来完成的
+    def initialize_bitmap(self, slot_id: int, total: int):
+        """
+        初始化或清空任务槽的位图。
+        :param slot_id: 任务槽 ID。
+        :param total: 任务总数 (数据的总行数)。
+        """
+        required_bytes = (total + 7) // 8  # 向上取整计算所需字节数
+        empty_bitmap = b'\x00' * required_bytes
+        
+        # 将 process 字段清零，并将位图设置为全 0 字节块
+        update_result = self.user_collection.update_one(
+            {'name': self.user_name, f'{self.TASK_SLOTS_FIELD}.slot_id': slot_id},
+            {
+                '$set': {
+                    f'{self.TASK_SLOTS_FIELD}.$.process': 0,
+                    f'{self.TASK_SLOTS_FIELD}.$.{self.BITMAP_FIELD}': empty_bitmap
+                }
+            }
+        )
+        return update_result.modified_count > 0
 
 # 用于管理用户状态空间中TCB内容的
 class TaskSlotManager:
     """任务槽位管理器 - 简化版（不复用TCB）""" 
     def __init__(self, db, user_name, max_total_slots=MAX_TASK_SLOTS, max_concurrent_tasks=MAX_CONCURRENT_TASKS):
         self.db = db
+        self.bitmap_manager = TaskBitmapManager(db, user_name)
         self.user_name = user_name
         self.collections = self.db['init']
-        self.MAX_TOTAL_SLOTS = max_total_slots    # 最大槽位总数
+        self.MAX_TASK_SLOTS = max_total_slots    # 最大槽位总数
         self.MAX_CONCURRENT_TASKS = max_concurrent_tasks  # 最大并发任务数
         self.ACTIVE_STATUSES = {'ready', 'running'}  # 活跃任务状态
     
@@ -30,66 +92,12 @@ class TaskSlotManager:
                 {"$set": {'task_slots': []}},
                 upsert=True
             )
-
-    def _get_next_slot_id(self):
-        """获取下一个可用的slot_id（原设计方式：通过查找最大值）"""
-        user_doc = self.collections.find_one({'name': self.user_name})
-        if user_doc and 'task_slots' in user_doc and user_doc['task_slots']:
-            # 找到当前最大的slot_id并加1
-            max_id = max(slot['slot_id'] for slot in user_doc['task_slots'])
-            return max_id + 1
-        return 1  # 如果没有槽位，从1开始
-    
-    def _clean_old_slots(self, required_slots=1):
-        """按需清理槽位"""
-        user_doc = self.collections.find_one({'name': self.user_name})
-        if not user_doc or 'task_slots' not in user_doc:
-            return 0
-        
-        task_slots = user_doc['task_slots']
-        total_slots = len(task_slots)
-        
-        slots_to_clean = max(0, (total_slots + required_slots) - self.MAX_TOTAL_SLOTS)
-        if slots_to_clean <= 0:
-            return 0
-        
-        # 分类槽位
-        active_slots = []
-        cleanable_slots = []
-        
-        for slot in task_slots:
-            slot_status = slot.get('status', 'idle')
-            if slot_status in self.ACTIVE_STATUSES:
-                active_slots.append(slot)
-            else:
-                cleanable_slots.append(slot)
-        
-        if len(cleanable_slots) < slots_to_clean:
-            return 0
-        
-        # 清理最旧的槽位
-        cleanable_slots_sorted = sorted(
-            cleanable_slots,
-            key=lambda x: x.get('create_time', datetime.min)
-        )
-        slots_to_keep_cleanable = cleanable_slots_sorted[slots_to_clean:]
-        
-        # 合并并更新
-        slots_to_keep = active_slots + slots_to_keep_cleanable
-        slots_to_keep_sorted = sorted(slots_to_keep, key=lambda x: x['slot_id'])
-        
-        self.collections.update_one(
-            {'name': self.user_name},
-            {"$set": {
-                'task_slots': slots_to_keep_sorted,
-                'update_time': datetime.now()
-            }}
-        )
-        
-        return slots_to_clean
     
     def can_create_new_task(self):
-        """检查是否可以创建新任务"""
+        """
+        检查是否可以创建新任务：11-25版本
+        1. 激活状态任务少于总最大任务槽数，则可以创建任务
+        """
         user_doc = self.collections.find_one({'name': self.user_name})
         if not user_doc or 'task_slots' not in user_doc:
             return True
@@ -99,9 +107,9 @@ class TaskSlotManager:
             if slot.get('status') in self.ACTIVE_STATUSES
         )
         
-        return active_count < self.MAX_CONCURRENT_TASKS
+        return active_count < self.MAX_TASK_SLOTS
     
-    def create_new_task(self, task_id, template_name=None, seed_name=None, generate_filename=None):
+    def create_new_task(self, task_id, generate_number, template_name=None, seed_name=None, generate_filename=None, task_config_dict: dict=None):
         """创建新槽位并直接初始化任务信息（不复用）"""
         # 1. 检查并发限制
         if not self.can_create_new_task():
@@ -114,14 +122,17 @@ class TaskSlotManager:
         user_doc = self.collections.find_one({'name': self.user_name})
         current_count = len(user_doc.get('task_slots', [])) if user_doc else 0
         
-        if current_count >= self.MAX_TOTAL_SLOTS:
+        if current_count >= self.MAX_TASK_SLOTS:
             return None
         
         # 4. 创建新槽位
         slot_id = self._get_next_slot_id()
         current_time = datetime.now()
         
+        # TODO 这个地方还有问题，total并不是数据长度是多上，而是数据长度和用户设置上限中最小值决定
+        total = min(self._get_seed_total_count(seed_name), generate_number)
         new_slot = copy.deepcopy(TCB)
+        
         new_slot.update({
             "slot_id": slot_id,
             "task_id": task_id,
@@ -131,7 +142,11 @@ class TaskSlotManager:
             "generate_filename": generate_filename,
             "create_time": current_time,
             "last_active_time": current_time,
-            "update_time": current_time
+            "update_time": current_time,
+            "total": total, 
+            "bitmap": b"",
+            # 【新增字段】存储完整的任务配置字典
+            "task_config": task_config_dict or {}
         })
         
         # 5. 插入新槽位
@@ -142,6 +157,10 @@ class TaskSlotManager:
                 "$set": {'update_time': datetime.now()}
             }
         )
+            
+        res = self.bitmap_manager.initialize_bitmap(slot_id, total)
+        if not res:
+            return None
         
         return slot_id
     
@@ -213,6 +232,85 @@ class TaskSlotManager:
                (slot.get('generate_filename') == target_filename)  # 匹配输出文件名
         ]
         return conflicting_slots
+    
+    def _get_next_slot_id(self):
+        """获取下一个可用的slot_id（原设计方式：通过查找最大值）"""
+        user_doc = self.collections.find_one({'name': self.user_name})
+        if user_doc and 'task_slots' in user_doc and user_doc['task_slots']:
+            # 找到当前最大的slot_id并加1
+            max_id = max(slot['slot_id'] for slot in user_doc['task_slots'])
+            return max_id + 1
+        return 1  # 如果没有槽位，从1开始
+    
+    def _clean_old_slots(self, required_slots=1):
+        """按需清理槽位"""
+        user_doc = self.collections.find_one({'name': self.user_name})
+        if not user_doc or 'task_slots' not in user_doc:
+            return 0
+        
+        task_slots = user_doc['task_slots']
+        total_slots = len(task_slots)
+        
+        slots_to_clean = max(0, (total_slots + required_slots) - self.MAX_TASK_SLOTS)
+        if slots_to_clean <= 0:
+            return 0
+        
+        # 分类槽位
+        active_slots = []
+        cleanable_slots = []
+        
+        for slot in task_slots:
+            slot_status = slot.get('status', 'idle')
+            if slot_status in self.ACTIVE_STATUSES:
+                active_slots.append(slot)
+            else:
+                cleanable_slots.append(slot)
+        
+        if len(cleanable_slots) < slots_to_clean:
+            return 0
+        
+        # 清理最旧的槽位
+        cleanable_slots_sorted = sorted(
+            cleanable_slots,
+            key=lambda x: x.get('create_time', datetime.min)
+        )
+        slots_to_keep_cleanable = cleanable_slots_sorted[slots_to_clean:]
+        
+        # 合并并更新
+        slots_to_keep = active_slots + slots_to_keep_cleanable
+        slots_to_keep_sorted = sorted(slots_to_keep, key=lambda x: x['slot_id'])
+        
+        self.collections.update_one(
+            {'name': self.user_name},
+            {"$set": {
+                'task_slots': slots_to_keep_sorted,
+                'update_time': datetime.now()
+            }}
+        )
+        
+        return slots_to_clean
+
+    def _get_seed_total_count(self, seed_name: str) -> int:
+            """
+            【新增方法】获取种子文件的总行数。
+            假设 total_nums 存储在 'generation' 集合的元信息中，类型为 'seed'。
+            """
+            try:
+                collections = self.db[self.user_name]['dataset_info']
+                
+                # 查找类型为 'seed' 的元信息
+                result = collections.find_one(
+                    {'name': seed_name}, 
+                    {'_id': 0, 'total_nums': 1}
+                )
+                
+                if result and 'total_nums' in result:
+                    return result['total_nums']
+                return 0
+            except Exception as e:
+                # 应该记录日志，但为了简洁，这里返回 0
+                # logger.error(f"获取种子总行数失败 ({seed_name}): {e}")
+                return 0
 
 class GenDBOperator(DBOperator):
     def __init__(self, user_name):
@@ -261,28 +359,6 @@ class GenDBOperator(DBOperator):
             {"$set":{"content":content, 'is_large':is_large, "total_nums":0, "columns":[]}}, upsert=True)
 
         collection = self.db[self.user_name]['large']['generated_data'][self.generate_filename]
-
-
-    def db_append_sample(self, sample, filedname=None, filedvalue=None, is_large=False, idx=0):
-        if not is_large:
-            collections = self.db[self.user_name]['generation']
-
-            if not filedname or not filedvalue:
-                collections.update_one(
-                    {'name': self.generate_filename}, 
-                    {"$push": {"content": sample}}, 
-                    upsert=True
-                )
-            else:
-                collections.update_one(
-                    {'name': self.generate_filename, filedname: filedvalue}, 
-                    {"$push": {"content": sample}}, 
-                    upsert=True
-                )
-        else:
-            collections = self.db[self.user_name]['large']['generated_data'][self.generate_filename]
-            data = {'name':self.generate_filename, 'line_number':idx, 'content':sample}
-            collections.insert_one(data)
 
     def db_set_meta(self, filedname=None, filedvalue=None):
         '''

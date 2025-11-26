@@ -103,6 +103,11 @@ async def monitor_progress(user_name: str, slot_id: int, db=Depends(get_db)):
             # 检查是否成功找到匹配的 slot。$elemMatch 返回的数组只会有一个元素或为空。
             if task_slots and len(task_slots) > 0:
                 slot_data = task_slots[0]
+                
+                # 4. 【关键优化】清理二进制字段，解决 UnicodeDecodeError
+                if 'bitmap' in slot_data:
+                    del slot_data['bitmap']
+                    
                 return {'code': 200, 'data': slot_data, 'message': 'success'}
             else:
                 return {'code': 404, 'data': None, 'message': f'未找到用户 {user_name} 且 slot_id={slot_id} 的任务信息'}
@@ -114,7 +119,7 @@ async def monitor_progress(user_name: str, slot_id: int, db=Depends(get_db)):
         print(f"数据库查询失败: {e}")
         return {'code': 500, 'data': '', 'message': '数据库查询失败'}
     
-# # 状态监控系统--增量数据读取
+# 状态监控系统--增量数据读取
 @router_common.get("/standard-api/monitor/argu-read/")
 def monitor_read_argu(user_name: str, db_type: str, name: str, start: int = 0, filedname:Union[None, str] = None, filedvalue:Union[None, str] = None, db=Depends(get_db)):
     '''
@@ -146,6 +151,7 @@ def monitor_read_argu(user_name: str, db_type: str, name: str, start: int = 0, f
 
             elif isinstance(result['content'], list):
                 result['content'] = result['content'][start:]
+                
             return {'code':200, 'data':result['content'], 'message':'success'} 
 
         return {'code':500, 'data':'', 'message':'没有查找到对应数据'}
