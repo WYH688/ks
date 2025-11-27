@@ -213,24 +213,30 @@ class TaskSlotManager:
             if slot.get('status') in self.ACTIVE_STATUSES
         ]
     
-    # 新增：查询文件名冲突的任务（核心方法）
+    # 修正：查询文件名冲突的任务（核心方法 - 检查所有任务）
     def get_conflicting_tasks(self, target_filename):
         """
-        查询当前用户下，状态为 ready/running 且文件名相同的冲突任务
+        查询当前用户下，文件名相同的冲突任务，无论任务状态如何。
+        这意味着任何已存在任务的 generate_filename 都不能与 target_filename 相同。
+        
         :param target_filename: 目标输出文件名
         :return: 冲突的任务槽位列表
         """
         # 1. 获取当前用户文档
         user_doc = self.collections.find_one({'name': self.user_name})
-        if not user_doc or 'task_slots' not in user_doc:
-            return []  # 无用户文档或无任务槽位，无冲突
         
-        # 2. 过滤冲突任务：状态在 CONFLICT_STATUSES + 文件名匹配
+        # 优化：如果文档或槽位不存在，直接返回空列表
+        if not user_doc or 'task_slots' not in user_doc:
+            return []  
+        
+        # 2. 过滤冲突任务：仅检查文件名是否匹配
+        # 移除状态过滤条件，检查所有槽位
         conflicting_slots = [
             slot for slot in user_doc['task_slots']
-            if (slot.get('status') in self.ACTIVE_STATUSES) and 
-               (slot.get('generate_filename') == target_filename)  # 匹配输出文件名
+            if slot.get('generate_filename') == target_filename # 匹配输出文件名
         ]
+        
+        # 3. 返回冲突列表
         return conflicting_slots
     
     def _get_next_slot_id(self):
@@ -315,7 +321,6 @@ class TaskSlotManager:
 class GenDBOperator(DBOperator):
     def __init__(self, user_name):
         super().__init__(user_name)
-        # self.db_status_init()
         # 初始化槽位管理器
         self.slot_manager = TaskSlotManager(
             db=self.db,
@@ -411,6 +416,89 @@ class GenDBOperator(DBOperator):
         collections = self.db['init']
         # heart = collections.find_one({"name":self.user_name})['generation_status']['heart']
         collections.update_one({'name':self.user_name}, {"$set":{f'generation_status.heart':heart}})
+        
+    def db_check_filename_exists(self, filename: str, file_type: str = 'generated_data') -> bool:
+            """
+            检查指定文件名是否已存在于用户的数据空间中（基于 name 和 type）。
+            
+            Args:
+                filename (str): 待检查的文件名。
+                file_type (str): 待检查的数据类型（默认为生成的成品数据）。
+                
+            Returns:
+                bool: 如果文件存在，返回 True；否则返回 False。
+            """
+            # 访问用户的数据集合
+            collections = self.db[self.user_name]['generation']
+            
+            # 构造查询条件
+            query_condition = {
+                'name': filename,
+                'type': file_type
+            }
+            
+            # 使用 count_documents 或 find_one 进行高效查找
+            # find_one 比 count_documents 更快，因为它可以在找到第一个匹配项时停止
+            result = collections.find_one(query_condition, {'_id': 1}) # 只投影 _id
+            
+            return result is not None
+    # --- 通用检查方法（检查 generation 集合中的配置项，如模板）---
+    def db_check_item_exists(self, item_name: str, item_type: str) -> bool:
+        """
+        通用方法：检查用户 'generation' 集合中是否存在指定名称和类型的数据项。
+        适用于模板等配置项。
+        """
+        if not item_name or not item_type:
+            return False
+            
+        collections = self.db[self.user_name]['generation']
+        
+        query_condition = {
+            'name': item_name,
+            'type': item_type
+        }
+        
+        result = collections.find_one(query_condition, {'_id': 1})
+        return result is not None
+
+    # --- 新增种子文件检查方法（检查 dataset_info 集合）---
+    def db_check_seed_exists(self, seed_name: str) -> bool:
+        """
+        专用方法：检查用户 'dataset_info' 集合中是否存在指定的种子文件。
+        """
+        if not seed_name:
+            return False
+            
+        # ⚠️ 注意：集合名称是 'dataset_info'
+        collections = self.db[self.user_name]['dataset_info']
+        
+        query_condition = {'name': seed_name}
+        
+        result = collections.find_one(query_condition, {'_id': 1})
+        return result is not None
+
+    # --- 新增获取模型配置方法（封装原来的逻辑） ---
+    def db_get_model_config(self, model_name: str) -> dict | None:
+        """
+        获取用户配置中的指定模型配置详情。
+        这封装了之前在全局函数中对 db['init']['models_config'] 的访问。
+        """
+        if not model_name:
+            return None
+            
+        # 假设 db['init'] 存储了用户配置
+        collection = self.db['init'] 
+        query = {'name': self.user_name}
+        
+        # 投影出指定的模型配置
+        content = {f'models_config.{model_name}': 1, '_id': 0}
+        res = collection.find_one(query, content)
+        
+        # 安全地访问嵌套字段
+        if res and 'models_config' in res and isinstance(res['models_config'], dict):
+            return res['models_config'].get(model_name)
+        
+        return None
 
 def db_userspace_filedvalue(user_name, filedname, item_name):
     '''

@@ -91,6 +91,7 @@ class Generator:
                 "-9":"未选择生成方法；",
                 "-10":"后处理异常，请检查分隔符以及分割情况；",
                 "-11":"失败数超出容错数；",
+                "-12":"批量处理未知异常；",
             }
     
     def __init__(self, user_name, gen_args, models_config_item, gendboperator, llm_client, task_id):
@@ -212,6 +213,7 @@ class BatchGenerator(Generator):
                         query,
                         chat_config=self.chat_config,
                         sleep_time=sleep_time,
+                        slot_id=self.slot_id,
                         timeout=60  # API请求超时时间（可根据需求调整）
                     )
                 except Exception as e:
@@ -316,7 +318,7 @@ class BatchGenerator(Generator):
                             flush_buffer(self.slot_id, force=True)
                             logger.warning(f"API异常数量超限（剩余:{error_container}），终止所有任务")
                             self.gendboperator.db_logs_write(f'API异常数量超限（剩余:{error_container}），终止所有任务')
-                            self.gendboperator.tcb_op.set_status(self.task_id, 'failed')
+                            self.gendboperator.tcb_op.set_status(self.task_id, 'failing')
                             self.status.err_code += self.err_map['-11']
                             raise Exception("API异常数量超出限制")
    
@@ -340,7 +342,7 @@ class BatchGenerator(Generator):
                     # 7. 检查用户终止信号（abort）
                     if self.gendboperator.tcb_op.get_abort(self.task_id):
                         self.stop_flag.set()
-                        self.gendboperator.tcb_op.set_status(self.task_id, 'abort')
+                        self.gendboperator.tcb_op.set_status(self.task_id, 'aborting')
                         self.stop_heartbeat_event.set()
                         # 取消所有未完成任务
                         for pending_future in futures:
@@ -350,9 +352,18 @@ class BatchGenerator(Generator):
                         break
         
         except Exception as e:
+            # 主动取消所有未完成的任务
+            for pending_future in futures:
+                if not pending_future.done():
+                    pending_future.cancel()
+            # 强制写入剩余数据（如果写操作本身没有失败）        
+            flush_buffer(self.slot_id, force=True)
+            self.gendboperator.tcb_op.set_status(self.task_id, 'failing')
+                    
             logger.error(f"批处理执行异常: {str(e)}")
             self.gendboperator.db_logs_write(f'[Error] 批处理错误: {str(e)}')
-            self.status.err_code += self.err_map['-7']
+            self.status.err_code += self.err_map['-12']
+                    
         
         finally:
             # 确保所有控制信号生效
@@ -360,8 +371,6 @@ class BatchGenerator(Generator):
             self.stop_heartbeat_event.set()
             
             status = self.gendboperator.tcb_op.get_status(self.task_id)
-            if status != 'abort' and status != 'failed':
-                self.gendboperator.tcb_op.set_status(self.task_id, 'finish')
             
             # 统一的数据库元信息更新
             self.gendboperator.db_set_meta(generate_filename, 'type', 'generated_data') # 生成数据集添加元信息
@@ -369,3 +378,10 @@ class BatchGenerator(Generator):
                 self.gendboperator.tcb_op.add_error(self.task_id, self.status.err_code)
             self.gendboperator.db_logs_write(f'[{__name__}] BatchGenerator执行结束（错误码:{self.status.err_code}）')
             logger.info(f"多线程生成结束，错误码:{self.status.err_code}")
+            
+            if status == 'aborting':
+                self.gendboperator.tcb_op.set_status(self.task_id, 'aborted')
+            elif status == 'failing':
+                self.gendboperator.tcb_op.set_status(self.task_id, 'failed')
+            elif status != 'abort' and status != 'failed':
+                self.gendboperator.tcb_op.set_status(self.task_id, 'finish')

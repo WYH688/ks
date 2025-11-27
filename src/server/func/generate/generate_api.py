@@ -55,6 +55,7 @@ class GenRequestData(BaseModel):
     generate_fault_tolerance: int=0
     generate_number: int=10
     generate_filename: Optional[str]=''
+    generate_overwrite: bool=False
     extra: Extra=Extra()
 
 class UserGenRequest(BaseModel):
@@ -62,40 +63,77 @@ class UserGenRequest(BaseModel):
     generation: GenRequestData = GenRequestData()
 
 @router_generate.post("/standard-api/generate/")
-async def generate_data(gen_config: UserGenRequest, background_tasks: BackgroundTasks):
+async def generate_data(gen_config: UserGenRequest):
     '''
     功能简介：调度器中任务分配函数，创建新的任务槽位并分配任务
     TCB状态： idle，ready，running，abort，finish，failed
+    检查条件：
+    1. 新任务输出文件名不能与任何已有任务输出文件同名。
+    2. 新任务输出文件名不能与用户生成空间存储的文件名同名（除非设置了覆盖标志）。
+    3. 需要能够被分配任务槽位。
     '''
+    user_name = gen_config.user_name
+    output_filename = gen_config.generation.generate_filename
+    task_id = str(uuid.uuid4())
+    # 假设 gen_config.generation.overwrite 存在且是布尔值
+    overwrite_allowed = getattr(gen_config.generation, 'generate_overwrite', False) 
+    
+    # 实例化 GenDBOperator
+    gen_db_operator = GenDBOperator(user_name=user_name)
+
     try:
-        user_name = gen_config.user_name
-        output_filename = gen_config.generation.generate_filename
-        task_id = str(uuid.uuid4())
+        # ==============================================
+        # ====== 0. 新增：配置参数预检查 ======
+        # ==============================================
+        validation_result = validate_generation_config(user_name, gen_config, gen_db_operator)
+        if validation_result['code'] != 200:
+            logger.warning(f"❌ 用户 {user_name} 任务配置校验失败: {validation_result['message']}")
+            return {
+                'code': validation_result['code'],
+                'data': '',
+                'message': validation_result['message']
+            }
+        # ==============================================
+        # ====== 1. 检查输出文件名冲突（条件 1 & 2） ======
+        # ==============================================
         
-        # 实例化 GenDBOperator
-        gen_db_operator = GenDBOperator(user_name=user_name)
-        
-        # ====== 0. 新增：检查输出文件名是否被占用 ======
-        try:
-            gen_db_operator = GenDBOperator(user_name=user_name)
-            # 查询当前用户下状态为ready/running且文件名相同的任务
-            # 调用 TaskSlotManager 的冲突查询方法
-            conflicting_slots = gen_db_operator.slot_manager.get_conflicting_tasks(
-                target_filename=output_filename
-            )
-            if conflicting_slots:
-                conflict_slot_ids = [slot['slot_id'] for slot in conflicting_slots]
-                logger.warning(f"❌ 用户 {user_name} 文件名冲突: filename={output_filename}, 冲突槽位={conflict_slot_ids}")
-                return {
-                    'code': 409,
-                    'data': '',
-                    'message': f'输出文件名 "{output_filename}" 已被运行中/就绪状态的任务占用，请更换文件名或等待任务完成'
-                }
-        except Exception as e:
-            logger.error(f"❌ 检查文件名冲突失败: {str(e)}", exc_info=True)  # exc_info=True 打印完整堆栈
-            return {'code': 500, 'data': '', 'message': f'检查文件名冲突失败: {str(e)}'}
-        
-        # ====== 1. 初始化数据库操作器并创建新槽位 ======
+        # --- 检查条件 1: 与所有已有任务冲突 ---
+        conflicting_slots = gen_db_operator.slot_manager.get_conflicting_tasks(
+            target_filename=output_filename
+        )
+        if conflicting_slots:
+            conflict_slot_ids = [slot['slot_id'] for slot in conflicting_slots]
+            logger.warning(f"❌ 文件名冲突 (任务): filename={output_filename}, 冲突槽位={conflict_slot_ids}")
+            return {
+                'code': 409,
+                'data': '',
+                'message': f'输出文件名 "{output_filename}" 已被其他任务占用，请更换文件名'
+            }
+            
+        # --- 检查条件 2: 与用户生成空间文件冲突 ---
+        if not overwrite_allowed:
+            # 只有在不允许覆盖时才进行检查
+            try:
+                # 检查文件名是否已存在于用户生成的数据集中
+                file_exists = gen_db_operator.db_check_filename_exists(
+                    filename=output_filename, 
+                    file_type='generated_data' # 假设这是生成数据的类型标识
+                )
+                
+                if file_exists:
+                    logger.warning(f"❌ 文件名冲突 (空间): filename={output_filename} 已存在于用户生成空间。")
+                    return {
+                        'code': 409,
+                        'data': '',
+                        'message': f'输出文件名 "{output_filename}" 已存在于您的生成空间中，请更改文件名或设置覆盖标志。'
+                    }
+            except Exception as e:
+                logger.error(f"❌ 检查用户生成空间文件冲突失败: {str(e)}", exc_info=True)
+                return {'code': 500, 'data': '', 'message': f'检查文件冲突失败: {str(e)}'}
+
+        # ==============================================
+        # ====== 2. 分配任务槽位（条件 3） ======
+        # ==============================================
         try:
             # 创建新槽位（直接初始化任务信息）
             slot_id = gen_db_operator.slot_manager.create_new_task(
@@ -104,7 +142,6 @@ async def generate_data(gen_config: UserGenRequest, background_tasks: Background
                 template_name=gen_config.generation.template_name,
                 seed_name=gen_config.generation.seed_name,
                 generate_filename=gen_config.generation.generate_filename,
-                # 【新增参数传递】将完整的配置字典传递给 TCB
                 task_config_dict=gen_config.generation.dict()
             )
             
@@ -122,11 +159,15 @@ async def generate_data(gen_config: UserGenRequest, background_tasks: Background
             logger.error(f"❌ 创建任务槽位失败: {str(e)}")
             return {'code': 500, 'data': '', 'message': f'初始化任务槽位失败: {str(e)}'}
         
-        # ====== 3. 推入 Redis 队列（包含槽位信息） ======
+        # ==============================================
+        # ====== 3. 推入 Redis 队列 ======
+        # ==============================================
         try:
+            # 构造任务载荷 (使用之前修正的正确结构)
             task = {
                 "task_id": task_id,
-                "gen_config": gen_config.dict(),
+                # 【修正】这里 gen_config.dict() 包含了 user_name 和 generation
+                "gen_config": gen_config.dict(), 
                 "user_name": user_name,
                 "slot_id": slot_id,
                 "create_time": time.time()
@@ -156,6 +197,59 @@ async def generate_data(gen_config: UserGenRequest, background_tasks: Background
             pass
         logger.error(f"❌ 数据生成任务处理失败: {str(e)}")
         return {'code': 500, 'data': '', 'message': f'数据生成任务处理失败: {str(e)}'}
+
+# --- 配置参数预检查函数 ---
+def validate_generation_config(user_name: str, gen_config: UserGenRequest, gen_db_operator: GenDBOperator) -> dict:
+    """
+    在任务创建前，检查所有关键配置参数的有效性。
+    """
+    gen_args = gen_config.generation
+    
+    # 1. 检查模型配置名称
+    model_config_name = getattr(gen_args, 'models_config_list', None)
+    if not model_config_name:
+        return {'code': 400, 'message': '模型配置名称 (models_config_list) 不能为空。'}
+
+    try:
+        models_config_item = gen_db_operator.db_get_model_config(model_config_name)
+        
+        if not models_config_item:
+            return {'code': 400, 'message': f'找不到模型配置 "{model_config_name}"，请检查配置列表。'}
+    except Exception as e:
+        logger.error(f"查询模型配置失败: {str(e)}", exc_info=True)
+        return {'code': 500, 'message': '查询模型配置时发生内部错误。'}
+
+    # 2. 检查生成数量
+    generate_number = getattr(gen_args, 'generate_number', 0)
+    if not isinstance(generate_number, int) or generate_number <= 0:
+        return {'code': 400, 'message': f'生成数量 (generate_number) 必须是大于0的整数，当前值: {generate_number}。'}
+    
+    # 3. 检查模板文件是否存在 (使用 db_check_item_exists 检查 'generation' 集合)
+    template_name = getattr(gen_args, 'template_name', None)
+    if not template_name:
+        return {'code': 400, 'message': '模板名称 (template_name) 不能为空。'}
+        
+    try:
+        if not gen_db_operator.db_check_item_exists(template_name, 'template'): 
+            return {'code': 400, 'message': f'找不到指定模板文件 "{template_name}"，请检查。'}
+    except Exception as e:
+        logger.error(f"检查模板文件失败: {str(e)}", exc_info=True)
+        return {'code': 500, 'message': '检查模板文件时发生内部错误。'}
+
+    # 4. 检查种子文件是否存在 (使用 db_check_seed_exists 检查 'dataset_info' 集合)
+    seed_name = getattr(gen_args, 'seed_name', None)
+    if not seed_name:
+        return {'code': 400, 'message': '种子文件名称 (seed_name) 不能为空。'}
+
+    try:
+        if not gen_db_operator.db_check_seed_exists(seed_name): 
+            return {'code': 400, 'message': f'找不到指定种子文件 "{seed_name}"，请检查。'}
+    except Exception as e:
+        logger.error(f"检查种子文件失败: {str(e)}", exc_info=True)
+        return {'code': 500, 'message': '检查种子文件时发生内部错误。'}
+    
+    # 所有检查通过
+    return {'code': 200, 'message': 'OK'}
 
 # TODO 待删除
 @router_generate.get("/monitor/generate/content/")
@@ -215,7 +309,7 @@ async def generate_continue(user_name: str, slot_id: int):
         task_id = task_info.get('task_id')
         
         # 检查状态：只有 failed 或 abort 才能继续
-        ALLOWED_STATUSES = ['failed', 'abort']
+        ALLOWED_STATUSES = ['failed', 'aborted']
         if current_status not in ALLOWED_STATUSES:
             logger.warning(f"❌ 任务 {slot_id} 状态不允许继续: 当前状态为 {current_status}")
             return {

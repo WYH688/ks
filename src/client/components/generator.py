@@ -11,7 +11,7 @@ from common import get_logs, submit_file, download_file, show_pages, get_page_co
 if TYPE_CHECKING:
     from gradio.components import Component
 
-from func.generator.generator import gr_generate_query, generate_data, list_files, upload_file, refresh, clear_file, store_data, gr_generate_ba_query, get_generation_config, template_input_save, fsg_typ_select, fsg_PR_flush, fsg_Temp_flush, delete_data, read_data,  generation_get_filed_list, show_meta, save_models_config, find_list_models_config, delete_models_config, check_llm_api, find_item_models_config, gr_generate_show, loda_template, make_interrupt, get_all_tasks, get_task_list, get_task_info, close_generation_window, pause_task, continue_task, delete_task
+from func.generator.generator import gr_generate_query, generate_data, list_files, upload_file, refresh, clear_file, store_data, gr_generate_ba_query, get_generation_config, template_input_save, fsg_typ_select, fsg_PR_flush, fsg_Temp_flush, delete_data, read_data,  generation_get_filed_list, show_meta, save_models_config, find_list_models_config, delete_models_config, check_llm_api, find_item_models_config, gr_generate_show, loda_template, make_interrupt, get_all_tasks, get_task_list, get_task_info, close_generation_window, pause_task, delete_task, continue_task, restart_task
 
 def show_extra(op):
     if op == 'FewShotGenerator':
@@ -52,7 +52,7 @@ def create_generator_tab() -> Dict[str, "Component"]:
     collection_generation_data = gr.Dataframe(label='数据集展示', height=500, wrap=True, visible=False)
     collection_generation_pages = gr.Slider(label='pages', visible=False, interactive=True)
 
-    user_elems.update({session_flag})
+    # user_elems.update({session_flag})
     interactive_elems.update({dataset_generation_name, btn_generation_show, btn_generation_closeshow, btn_generation_showmeta, btn_generation_remove, download_type, btn_generation_download, file_downloaded, collection_generation_pages})
 
     elem_dict.update(dict(
@@ -457,8 +457,8 @@ def callback_init_generator():
     btn_task_refresh.click(get_task_list, inputs=[user_name], outputs=[task_selector_dropdown])
     task_selector_dropdown.select(get_task_info, inputs=[user_name, task_selector_dropdown], outputs=[task_info_df])
     # 任务管理：3.任务实时显示；
-    btn_task_open_show.click(gr_generate_show, inputs=[user_name, session_flag, task_selector_dropdown], outputs=[process_bar, show_window, sys_info], concurrency_limit=1000)
-    btn_task_close_show.click(close_generation_window, inputs=[session_flag], concurrency_limit=1000)
+    btn_task_open_show.click(gr_generate_show, inputs=[user_name, session_flag, task_selector_dropdown], outputs=[process_bar, show_window, sys_info], concurrency_limit=1000, queue=True)
+    btn_task_close_show.click(close_generation_window, inputs=[session_flag], concurrency_limit=1000, queue=True)
     # btn_interrupt.click(make_interrupt, inputs=[user_name, gr.State('generation')], concurrency_limit=1000, queue=True).then(get_logs, [user_name], [sys_info])
     # check_online_show.click(close_generation_window, inputs=[session_flag], concurrency_limit=1000, queue=True)
     
@@ -466,12 +466,12 @@ def callback_init_generator():
     # wyh 暂停和删除任务
     # btn_task_pause.click(pause_task, inputs=[user_name, task_selector_dropdown], outputs=[sys_info]).then(get_logs, [user_name], [sys_info])
     # btn_task_delete.click(delete_task, inputs=[user_name, task_selector_dropdown], outputs=[sys_info]).then(get_logs, [user_name], [sys_info])
-    # 暂停任务
+    # 任务管理： 4.暂停任务；5.继续任务
     btn_task_pause.click(pause_task, inputs=[user_name, task_selector_dropdown], outputs=[sys_info])
-    # 继续任务
     btn_task_continue.click(continue_task, inputs=[user_name, task_selector_dropdown], outputs=[sys_info])
-    # 删除任务
+    # 任务管理：6.删除任务；7.重启任务
     btn_task_delete.click(delete_task, inputs=[user_name, task_selector_dropdown], outputs=[sys_info])
+    btn_task_restart.click(restart_task, inputs=[user_name, task_selector_dropdown], outputs=[sys_info])
 
 # 登录状态初始化
 def generation_login_component():

@@ -186,7 +186,7 @@ def monitor_abort(user_name: str, slot_id: str):
             return {'code': 400, 'data':'', 'message':f'当前任务状态为 {current_status}，不允许中断操作'}
 
         gen_db_operator = GenDBOperator(user_name=user_name)
-        gen_db_operator.slot_manager.update_slot(slot_id_int, abort=1, status='abort')
+        gen_db_operator.slot_manager.update_slot(slot_id_int, abort=1)
         logger.info(f"✅ 用户 {user_name} 任务 {slot_id_int} 已发送中断指令")
         return {'code': 200, 'data': '', 'message': '中断指令已发送'}
     except:

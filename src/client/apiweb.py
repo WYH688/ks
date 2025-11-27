@@ -109,6 +109,15 @@ def api_task_delete(user_name: str, slot_id: str):
     response = requests.get(url)
     return api_reformat(response, '删除任务请求[standard-api/monitor/delete]失败')
 
+# wyh 删除任务函数
+def api_task_reset(user_name: str, slot_id: str):
+    '''
+    功能简介：删除任务请求
+    '''
+    url = URL + f'standard-api/generate/restart/?user_name={user_name}&slot_id={slot_id}'
+    response = requests.get(url)
+    return api_reformat(response, '中断请求[standard-api/generate/restart]失败')
+
 def api_status_status(user_name: str, func_typ: str, status):
     '''
     功能简介：发送中断请求

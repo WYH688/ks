@@ -7,7 +7,7 @@ from manager import manager
 from conf.userconf import URL, PAGE_LIMIT
 from typing import Optional, Dict, Any, Generator
 from concurrent.futures import ThreadPoolExecutor
-from apiweb import api_read, api_read_page, api_refresh_field, api_store, api_store_filed, api_login, api_logout, api_logs_write, api_logs_read, api_write, api_delete, api_get_filed_list, deprecated_info, api_get_meta_std, api_check_repeat, api_additem_userspace, api_deleteitem_userspace, api_test, api_get_userspace, api_get_userspace_item, api_get_argu_data, api_status_abort, api_task_continue, api_status_status, api_get_all_generation_tasks, api_task_delete
+from apiweb import api_read, api_read_page, api_refresh_field, api_store, api_store_filed, api_login, api_logout, api_logs_write, api_logs_read, api_write, api_delete, api_get_filed_list, deprecated_info, api_get_meta_std, api_check_repeat, api_additem_userspace, api_deleteitem_userspace, api_test, api_get_userspace, api_get_userspace_item, api_get_argu_data, api_status_abort, api_task_continue, api_status_status, api_get_all_generation_tasks, api_task_delete, api_task_reset
 
 from common import update_process_bar, get_logs, response_checker
 from .utils import gen_config_checker, replace_sample_str, generate_query, get_gen_status, watchdogs, get_task_meta
@@ -608,3 +608,25 @@ def delete_task(user_name, slot_id):
         gr.Warning(f'任务{slot_id}删除失败')
         api_logs_write(user_name, f'[{__name__}] 任务{slot_id}删除失败')
     return  
+
+# pxh 11-27 重启任务
+def restart_task(user_name, slot_id):
+    # --- 步骤 1: 尝试重置任务进度和状态 ---
+    gr.Info(f'正在尝试重置任务{slot_id}的进度...')
+    api_logs_write(user_name, f'[{__name__}] 正在尝试重置任务{slot_id}的进度...')
+
+    try:
+        # 假设后端提供了一个重置接口
+        response_reset = api_task_reset(user_name, slot_id)
+    except NameError:
+        # 如果 api_task_reset 接口未定义，提供一个临时的错误处理
+        gr.Error("API接口 api_task_reset 未定义或不可用。")
+        api_logs_write(user_name, f'[{__name__}] 重启失败: 接口 api_task_reset 不可用。')
+        return
+
+    if response_reset['code'] != 200:
+        # 重置失败，直接返回警告
+        gr.Warning(f'任务{slot_id}重置失败：{response_reset.get("message", "未知错误")}')
+        api_logs_write(user_name, f'[{__name__}] 任务{slot_id}重置失败：{response_reset.get("message", "未知错误")}')
+    return
+        
