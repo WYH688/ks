@@ -1,8 +1,9 @@
 import redis, json, threading, os, time, sys, logging
 from conf import REDIS_HOST, REDIS_PORT, NUM_WORKERS, REDIS_QUEUE_KEY, REDIS_PROCESSING_KEY, REDIS_DEAD_KEY, REDIS_PASSWORD
 from data_model import UserGenRequest
-from runners.gen_runner.gen_runner import run_datagen
+from runners.gen_runner.gen_runner import run_datagen, run_datagen_async
 from runners.gen_runner.gen_dboperator import GenDBOperator
+import asyncio
 
 # 配置日志
 logging.basicConfig(
@@ -45,7 +46,10 @@ def datagen_worker(worker_id: int):
         
             
             gen_request = UserGenRequest(**task_data['gen_config'])
-            gen_status, gendb = run_datagen(gen_request, task_data['task_id']) # 同步请求
+            # 这里构建了一个新的类BatchGenerator_async，要切回去，修改一下名字即可
+            # gen_status, gendb = run_datagen(gen_request, task_data['task_id']) # 同步请求
+            gen_status, gendb = asyncio.run(run_datagen_async(gen_request, task_data['task_id']))  # 异步请求,使用asyncio.run执行异步函数
+
             
             # 执行所有后台任务（等待 batch_pool 完成）
             logger.info(f"🔄 [Worker-{worker_id}] 执行后台任务: {task_data['task_id']}")
