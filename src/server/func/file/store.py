@@ -52,7 +52,7 @@ def data_store(dbdata:DBData, sub_type: str='', db=Depends(get_db)):
             else:
                 large_collection = db[dbdata.db_name]['large'][sub_type][dbdata.db_doc_name]  # 创建一个新的集合用于存储大于16M的数据
             # 重要改动 11-26，大数据存储时，将序号从line_number修改为index
-            docs = [{'name':dbdata.db_doc_name, 'index': i+1, 'content': row} for i, row in enumerate(dbdata.db_doc_content)]
+            docs = [{'name':dbdata.db_doc_name, 'index': i, 'content': row} for i, row in enumerate(dbdata.db_doc_content)]
             # docs = [{'name':dbdata.db_doc_name, 'line_number': i+1, 'content': row} for i, row in enumerate(dbdata.db_doc_content)]
             large_collection.insert_many(docs)
 
@@ -62,36 +62,6 @@ def data_store(dbdata:DBData, sub_type: str='', db=Depends(get_db)):
         return {'code':200, 'data':'', 'message':'success'}
     except:
         return {'code':500, 'data':'', 'message':'数据库操作失败'}
-# @router_store.post("/standard-api/write/")
-# def data_store(dbdata:DBData, sub_type: str='', db=Depends(get_db)):
-#     '''
-#     功能简述：大型数据存储接口：该接口会读取并分析数据，记录数据的元信息。\n
-#     备注：
-#     1. db_doc_content的内容必须是list[dict]的形式。这里数据元信息包括：数据名(name),大数据存储标志(is_large),数据总数(total_nums),数据列名列表(columns)共5个元信息。
-#     2. 添加大数据存储：子域sub_type(24.6.3)
-#     '''
-#     try: 
-#         is_large, total_nums = islarge(dbdata.db_doc_content), len(dbdata.db_doc_content)
-#         columns = []
-#         if isinstance(dbdata.db_doc_content, list) and len(dbdata.db_doc_content) > 0:
-#             columns = list(dbdata.db_doc_content[0].keys())
-
-#         if is_large and isinstance(dbdata.db_doc_content, list):
-#             if not sub_type:
-#                 large_collection = db[dbdata.db_name]['large'][dbdata.db_doc_name]  # 创建一个新的集合用于存储大于16M的数据
-#             else:
-#                 large_collection = db[dbdata.db_name]['large'][sub_type][dbdata.db_doc_name]  # 创建一个新的集合用于存储大于16M的数据
-#             # 重要改动 11-26，大数据存储时，将序号从line_number修改为index
-#             docs = [{'name':dbdata.db_doc_name, 'index': i+1, 'content': row} for i, row in enumerate(dbdata.db_doc_content)]
-#             # docs = [{'name':dbdata.db_doc_name, 'line_number': i+1, 'content': row} for i, row in enumerate(dbdata.db_doc_content)]
-#             large_collection.insert_many(docs)
-
-#             dbdata.db_doc_content = dbdata.db_doc_name  # 将用户数据空间中的内容替换为大数据在数据库中的集合名
-#         user_collection = db[dbdata.db_name][dbdata.db_type]
-#         user_collection.update_one({f'name':dbdata.db_doc_name}, {'$set': {'is_large': is_large, 'total_nums': total_nums, 'columns': columns, 'content': dbdata.db_doc_content}}, upsert=True)  # 更新数据时，同时更新is_large字段
-#         return {'code':200, 'data':'', 'message':'success'}
-#     except:
-#         return {'code':500, 'data':'', 'message':'数据库操作失败'}
 
 # TODO 待删除
 # 读取指定数据库的content内容

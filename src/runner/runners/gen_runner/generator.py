@@ -165,265 +165,6 @@ class Generator:
             time.sleep(interval)
             heart += 1
 
-class BatchGenerator(Generator):
-    '''
-    批量算法数据生成器，核心需要种子文件并且一批一批生成数据。
-    '''
-    def __preprocess__(self, template, extra_BA):
-        '''预处理：将种子数据和模版拼接生成一条一条用于请求的数据'''
-        queries_with_index = []
-
-        for i, seed_columns in enumerate(self.seed_samples):
-            try:
-                # 从种子数据中取对应列的数据
-                seed_columns = [seed_columns[x] for x in extra_BA.BA_prompt_map]
-                query = replace_sample_str(template, seed_columns)
-
-            except Exception as e:
-                print(str(e))
-                self.gendboperator.db_logs_write('模板处理异常')
-                self.status.err_code += self.err_map['-6']
-                return []
-            queries_with_index.append((self.indices[i], query))
-        return queries_with_index
-
-    def batch_gen_samples_multithread(self, num_samples, error_container, thread_num, rpm, sleep_time, extra_BA):
-        '''
-        批量数据生成主逻辑
-        数据预处理 --> 多线程生成 -> 结果后处理
-        '''
-        self.gendboperator.db_logs_write(f'[{__name__}]启动【BatchGenerator】开始生成')
-        try:
-            template = self.template[extra_BA.BA_template_map]
-        except:
-            logger.warning(f'[ Warning ] [{__name__}]模板缺少{extra_BA.BA_template_map}字段')
-            self.gendboperator.db_logs_write(f'[ Warning ] [{__name__}]模板缺少{extra_BA.BA_template_map}字段')
-            return {'code': 421, 'data':'', 'message':f'模板缺少{extra_BA.BA_template_map}字段'}
-
-
-        generate_filename = self.gendboperator.tcb_op.get_field(self.task_id, "generate_filename")
-        self.gendboperator.db_set_generated(generate_filename, is_large=True)
-        # 1. 前处理
-        queries_with_index = self.__preprocess__(template, extra_BA)
-
-        self.gendboperator.tcb_op.set_status(self.task_id, 'running')
-
-        heart_thread = threading.Thread(target=self.heart_beat, args=(1, self.gendboperator.tcb_op))
-        heart_thread.daemon = True
-        heart_thread.start()
-
-        self.batch_pool(thread_num, rpm, sleep_time, queries_with_index, error_container, extra_BA, generate_filename)
-
-        return {'code':200, 'data':'', 'message':'生成任务开启成功'}
-
-    def batch_pool(self, thread_num, rpm, sleep_time, queries_with_index, error_container, extra_BA, generate_filename):
-        # 1. 初始化线程安全的控制变量
-        self.stop_flag = threading.Event()  # 全局停止标志
-        futures, counter = [], self.gendboperator.tcb_op.get_field(self.task_id, "process")  # 存储所有任务的Future对象
-        try:
-            # 2. 初始化RPM令牌桶限流
-            rpm_limit = rpm
-            if rpm_limit <= 0:
-                token_bucket = None
-            else:
-                token_bucket = TokenBucket(rpm_limit)
-            
-            # 3. 定义包装的API请求函数（带停止检查和超时）
-            def wrapped_api_request(query, idx):
-                # 前置检查：任务已终止则直接返回
-                if self.stop_flag.is_set():
-                    return '[任务已终止]'
-                
-                # RPM限流：获取令牌（如果启用）
-                if token_bucket is not None:
-                    token_bucket.acquire()
-                
-                # 二次检查：防止等待令牌期间任务被终止
-                if self.stop_flag.is_set():
-                    return '[任务已终止]'
-                
-                # 执行API请求（添加超时保护）
-                # TODO timeout应该设置为一个超参数给用户
-                try:
-                    return self.llm_client.get_gpt4_response(
-                        query,
-                        chat_config=self.chat_config,
-                        sleep_time=sleep_time,
-                        slot_id=self.slot_id,
-                        timeout=60  # API请求超时时间（可根据需求调整）
-                    )
-                except Exception as e:
-                    logger.error(f"任务{idx} API请求异常: {str(e)}")
-                    return {'error': str(e)}  # 返回dict以便统一异常处理
-            
-            # 添加批量写提升IO性能，采用达批量大小或定时条件进行刷写的机制
-            BATCH_SIZE = 5 
-            BATCH_INTERVAL_SEC = 1
-            write_buffer = []  # 存储待写入的 {response, original_seed_index}
-            buffer_lock = threading.Lock()
-            last_write_time = time.time()
-            # ---------------------------------------------------------------------
-            # 【新增函数】：执行批处理写入操作
-            # ---------------------------------------------------------------------
-            def flush_buffer(slot_id, force=False):
-                nonlocal counter, last_write_time
-                
-                with buffer_lock:
-                    if not write_buffer:
-                        return
-
-                    # 检查是否满足写入条件：时间到了，或者缓冲区满了，或者强制写入（如结束时）
-                    if not force and len(write_buffer) < BATCH_SIZE and (time.time() - last_write_time) < BATCH_INTERVAL_SEC:
-                        return # 条件不满足，不写入
-                        
-                    current_batch = write_buffer[:]
-                    write_buffer.clear()
-                    
-                if not current_batch:
-                    return
-
-                # 准备批量数据和位图索引
-                samples_to_write = []
-                indices_to_mark = []
-                
-                for item in current_batch:
-                    samples_to_write.append(item['sample'])
-                    indices_to_mark.append(item['idx'])
-
-                # 写入操作（这里需要调用 GenDBOperator 提供的批量写入方法）
-                try:
-                    # **注意：您需要修改 GenDBOperator 以支持批量写入 samples_to_write**
-                    # 假设 GenDBOperator 提供了 db_append_samples_batch 方法
-                    self.gendboperator.db_append_samples_batch(
-                        samples_to_write, 
-                        generate_filename,
-                        indices_to_mark, # 包含正确的索引列表
-                        slot_id,
-                    )
-                    
-                    # 更新 TCB 进度（计数器累加）
-                    counter += len(current_batch)
-                    self.gendboperator.tcb_op.set_progress(self.task_id, counter)
-                    
-                except Exception as e:
-                    # 批处理写入失败，记录错误并可能终止任务
-                    logger.error(f"批量写入数据库失败: {str(e)}")
-                    # 这里的错误处理逻辑需要完善 (例如：将数据放回队列/标记任务失败)
-                    
-                finally:
-                    last_write_time = time.time()
-            
-            # 4. 启动线程池并提交任务
-            with ThreadPoolExecutor(max_workers=thread_num) as executor:
-                # 逐个提交任务并保存Future对象
-                for idx, (original_seed_idx, query) in enumerate(queries_with_index): 
-                    if self.stop_flag.is_set():
-                        break
-                    
-                    # 提交任务，将原始索引 (original_seed_idx) 传递给 Future
-                    future = executor.submit(wrapped_api_request, query, original_seed_idx)
-                    future.idx = original_seed_idx  # 附加索引信息 (使用原始种子索引)
-                    future.prompt = self.seed_samples[idx]
-                    futures.append(future)
-                
-                # 处理已完成的任务
-                for future in as_completed(futures):
-                    original_seed_idx = future.idx
-                    try:
-                        response = future.result()
-                    except Exception as e:
-                        logger.error(f"任务{original_seed_idx}执行失败: {str(e)}")
-                        response = {'error': f'{str(e)}'}
-                    
-                    # 检查停止标志：已终止则跳过后续操作
-                    if self.stop_flag.is_set():
-                        break
-                    
-                    # 5. 处理API异常（错误数量超限逻辑）
-                    if isinstance(response, dict):
-                        error_container -= 1
-                        response = '[API异常]'
-                        if error_container < 0:
-                            self.stop_flag.set()  # 设置全局停止标志
-                            # 主动取消所有未完成的任务
-                            for pending_future in futures:
-                                if not pending_future.done():
-                                    pending_future.cancel()
-                                    
-                            # 强制写入剩余数据（如果写操作本身没有失败）        
-                            flush_buffer(self.slot_id, force=True)
-                            logger.warning(f"API异常数量超限（剩余:{error_container}），终止所有任务")
-                            self.gendboperator.db_logs_write(f'API异常数量超限（剩余:{error_container}），终止所有任务')
-                            self.gendboperator.tcb_op.set_status(self.task_id, 'failing')
-                            self.status.err_code += self.err_map['-11']
-                            raise Exception("API异常数量超出限制")
-   
-                    # 6. 数据库操作（加入缓冲区）
-                    if not self.stop_flag.is_set() and not (isinstance(response, dict) and 'error' in response):  
-                        # logger.info(future.prompt)                 
-                        sample_to_write = {
-                            'prompt': [future.prompt[x] for x in extra_BA.BA_prompt_map],
-                            'response': response
-                        }
-                        
-                        # 加入缓冲区
-                        with buffer_lock:
-                            write_buffer.append({
-                                'sample': sample_to_write, 
-                                'idx': original_seed_idx # 使用原始索引
-                            })
-
-                        flush_buffer(self.slot_id)
-                    
-                    # 7. 检查用户终止信号（abort）
-                    if self.gendboperator.tcb_op.get_abort(self.task_id):
-                        self.stop_flag.set()
-                        self.gendboperator.tcb_op.set_status(self.task_id, 'aborting')
-                        self.stop_heartbeat_event.set()
-                        # 取消所有未完成任务
-                        for pending_future in futures:
-                            if not pending_future.done():
-                                pending_future.cancel()
-                        self.gendboperator.db_logs_write('用户中断生成')
-                        break
-        
-        except Exception as e:
-            # 主动取消所有未完成的任务
-            for pending_future in futures:
-                if not pending_future.done():
-                    pending_future.cancel()
-            # 强制写入剩余数据（如果写操作本身没有失败）        
-            flush_buffer(self.slot_id, force=True)
-            self.gendboperator.tcb_op.set_status(self.task_id, 'failing')
-                    
-            logger.error(f"批处理执行异常: {str(e)}")
-            self.gendboperator.db_logs_write(f'[Error] 批处理错误: {str(e)}')
-            self.status.err_code += self.err_map['-12']
-                    
-        
-        finally:
-            # 确保所有控制信号生效
-            self.stop_flag.set()
-            self.stop_heartbeat_event.set()
-            
-            status = self.gendboperator.tcb_op.get_status(self.task_id)
-            
-            # 统一的数据库元信息更新
-            self.gendboperator.db_set_meta(generate_filename, 'type', 'generated_data') # 生成数据集添加元信息
-            if self.status.err_code:
-                self.gendboperator.tcb_op.add_error(self.task_id, self.status.err_code)
-            self.gendboperator.db_logs_write(f'[{__name__}] BatchGenerator执行结束（错误码:{self.status.err_code}）')
-            logger.info(f"多线程生成结束，错误码:{self.status.err_code}")
-            
-            if status == 'aborting':
-                self.gendboperator.tcb_op.set_status(self.task_id, 'aborted')
-            elif status == 'failing':
-                self.gendboperator.tcb_op.set_status(self.task_id, 'failed')
-            elif status != 'abort' and status != 'failed':
-                self.gendboperator.tcb_op.set_status(self.task_id, 'finish')
-
-
-
 class BatchGenerator_async(Generator):
     '''
     批量算法数据生成器，核心需要种子文件并且一批一批生成数据。
@@ -446,7 +187,7 @@ class BatchGenerator_async(Generator):
             queries_with_index.append((self.indices[i], query))
         return queries_with_index
 
-    async def batch_gen_samples_multithread(self, num_samples, error_container, thread_num, rpm, sleep_time, extra_BA):
+    async def batch_gen_samples_multithread(self, num_samples, error_container, thread_num, rpm, sleep_time, extra_BA, task_type: str):
         '''
         批量数据生成主逻辑
         数据预处理 --> 多线程生成 -> 结果后处理
@@ -460,9 +201,61 @@ class BatchGenerator_async(Generator):
                 self.gendboperator.db_logs_write(f'[ Warning ] [{__name__}]模板缺少{extra_BA.BA_template_map}字段')
                 return {'code': 421, 'data':'', 'message':f'模板缺少{extra_BA.BA_template_map}字段'}
 
-
+            # 获取生成数据的名称（MongoDB 中存储标识）
             generate_filename = self.gendboperator.tcb_op.get_field(self.task_id, "generate_filename")
-            self.gendboperator.db_set_generated(generate_filename, is_large=True)
+            if not generate_filename:
+                logger.error(f'[{__name__}]任务{self.task_id}未配置生成数据名称（generate_filename）')
+                self.gendboperator.db_logs_write(f'[ Error ] 任务{self.task_id}未配置生成数据名称')
+                return {'code': 400, 'data': '', 'message': '生成数据名称（generate_filename）未配置'}
+
+            # ===== 核心逻辑：按 task_type 处理 MongoDB 数据 =====
+            if task_type in ("create", "restart"):
+                # 新建/重启：删除旧数据 + 创建空生成空间（复用 db_set_generated 内置逻辑）
+                self.gendboperator.db_logs_write(f'[{__name__}]任务类型{task_type}，清理MongoDB旧数据：{generate_filename}')
+                try:
+                    self.gendboperator.db_set_generated(generate_filename, is_large=True)
+                    logger.info(f'[{__name__}]MongoDB旧数据清理完成，生成空间初始化成功：{generate_filename}')
+                    self.gendboperator.db_logs_write(f'[{__name__}]MongoDB旧数据清理完成，生成空间初始化成功：{generate_filename}')
+                except Exception as e:
+                    err_msg = f'MongoDB数据清理/空间初始化失败：{str(e)}'
+                    logger.error(f'[ Error ] [{__name__}]{err_msg}', exc_info=True)
+                    self.gendboperator.db_logs_write(f'[ Error ] {err_msg}')
+                    return {'code': 500, 'data': '', 'message': err_msg}
+            else:  # task_type == "continue"
+                # 继续任务：保留旧数据，仅校验生成空间存在（避免写入失败）
+                self.gendboperator.db_logs_write(f'[{__name__}]任务类型continue，保留MongoDB已有数据：{generate_filename}')
+                try:
+                    # 1. 校验元信息集合
+                    coll_generation = self.gendboperator.db[self.gendboperator.user_name]['generation']
+                    existing_meta = coll_generation.find_one(
+                        {'name': generate_filename, 'type': 'generated_data'},
+                        {'_id': 0}
+                    )
+
+                    if not existing_meta:
+                        # 元信息不存在，初始化（不删除数据）
+                        coll_generation.update_one(
+                            {'name': generate_filename, 'type': 'generated_data'},
+                            {"$set": {
+                                'content': generate_filename,  # 大数据模式标识
+                                'is_large': True,
+                                'total_nums': 0,
+                                'columns': []
+                            }},
+                            upsert=True
+                        )
+                        logger.info(f'[{__name__}]continue模式：元信息不存在，已初始化：{generate_filename}')
+
+                    # 2. 确保大数据集合存在（避免写入时集合不存在报错）
+                    coll_large = self.gendboperator.db[self.gendboperator.user_name]['large']['generated_data'][generate_filename]
+                    logger.info(f'[{__name__}]continue模式：生成空间校验完成，复用已有数据：{generate_filename}')
+                    self.gendboperator.db_logs_write(f'[{__name__}]continue模式：生成空间校验完成：{generate_filename}')
+                except Exception as e:
+                    err_msg = f'continue模式生成空间校验失败：{str(e)}'
+                    logger.error(f'[ Error ] [{__name__}]{err_msg}', exc_info=True)
+                    self.gendboperator.db_logs_write(f'[ Error ] {err_msg}')
+                    return {'code': 500, 'data': '', 'message': err_msg}
+            
             # 1. 前处理
             queries_with_index = self.__preprocess__(template, extra_BA)
 
@@ -665,6 +458,11 @@ class BatchGenerator_async(Generator):
                         self.gendboperator.db_logs_write(f'[ Error ] 处理任务结果异常: {e}')
                 
                 tasks = list(pending)
+            # ===== 关键修复：任务正常完成后，强制刷写缓冲区 =====
+            # 当 tasks 为空（所有任务处理完），循环退出后执行强制刷写
+            if self.gendboperator.tcb_op.get_status(self.task_id) not in ('aborting', 'failing'):
+                await flush_buffer(self.slot_id, force=True)
+                logger.info(f"任务正常完成，强制刷写缓冲区剩余样本，进度更新至: {counter}")
             
         except Exception as e:
             # 取消所有未完成任务

@@ -1,7 +1,7 @@
 from dataclasses import dataclass, asdict
 import logging
 from data_model import GenerateStatus
-from .generator import Generator, BatchGenerator, BatchGenerator_async
+from .generator import Generator, BatchGenerator_async
 from .llm_client import LLM_Client
 from .gen_dboperator import GenDBOperator, db_userspace_filedvalue
 
@@ -51,7 +51,7 @@ def run_datagen(args_user, task_id):
 
     return gen_status, gendboperator
 
-async def run_datagen_async(args_user, task_id):
+async def run_datagen_async(args_user, task_id, task_type):
     """
     功能简介：数据生成函数。
     构建模型客户端->构建数据库操作客户端->构建生成器->开始生成
@@ -75,7 +75,7 @@ async def run_datagen_async(args_user, task_id):
     # 2. 开启任务
     generator = BatchGenerator_async(user_name, gen_args, models_config_item, gendboperator, client, task_id)
     try:
-        gen_status = await generator.batch_gen_samples_multithread(gen_args.generate_number, gen_args.generate_fault_tolerance, models_config_item['thread_num'], models_config_item['rpm'], models_config_item['sleep_time'], gen_args.extra.BA)
+        gen_status = await generator.batch_gen_samples_multithread(gen_args.generate_number, gen_args.generate_fault_tolerance, models_config_item['thread_num'], models_config_item['rpm'], models_config_item['sleep_time'], gen_args.extra.BA, task_type)
     finally:
         # 确保在任务结束时关闭 httpx 客户端
         await client.close()

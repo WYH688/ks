@@ -35,7 +35,7 @@ def create_generator_tab() -> Dict[str, "Component"]:
     gr.Markdown('''### 生成数据管理''')
     with gr.Row():
         dataset_generation_name = gr.Dropdown(choices=[], label="生成数据集", scale=7, interactive=False)
-
+        btn_generation_refresh = gr.Button(value='刷新', scale=1)
         with gr.Column():
             btn_generation_show = gr.Button(value='展示数据', interactive=False)
             btn_generation_closeshow = gr.Button(value='关闭展示', interactive=False)
@@ -53,11 +53,12 @@ def create_generator_tab() -> Dict[str, "Component"]:
     collection_generation_pages = gr.Slider(label='pages', visible=False, interactive=True)
 
     # user_elems.update({session_flag})
-    interactive_elems.update({dataset_generation_name, btn_generation_show, btn_generation_closeshow, btn_generation_showmeta, btn_generation_remove, download_type, btn_generation_download, file_downloaded, collection_generation_pages})
+    interactive_elems.update({dataset_generation_name, btn_generation_refresh, btn_generation_show, btn_generation_closeshow, btn_generation_showmeta, btn_generation_remove, download_type, btn_generation_download, file_downloaded, collection_generation_pages})
 
     elem_dict.update(dict(
         session_flag=session_flag,
         dataset_generation_name=dataset_generation_name,
+        btn_generation_refresh=btn_generation_refresh,
         btn_generation_show=btn_generation_show,
         btn_generation_closeshow=btn_generation_closeshow,
         btn_generation_showmeta=btn_generation_showmeta,
@@ -240,12 +241,6 @@ def create_generator_tab() -> Dict[str, "Component"]:
                 btn_task_close_show = gr.Button(value="关闭实显", variant='primary', scale=1)
     task_info_df = gr.DataFrame(visible=False, interactive=False)
     
-    with gr.Row():
-        task_data_window = gr.Json(
-            label="数据展示窗口",
-            visible=True
-        )
-    
     # 1. 添加到 interactive_elems
     interactive_elems.update({
         task_selector_dropdown, 
@@ -256,7 +251,6 @@ def create_generator_tab() -> Dict[str, "Component"]:
         btn_task_open_show,
         btn_task_restart,
         btn_task_close_show,
-        task_info_df
     })
 
     # 2. 添加到 elem_dict
@@ -267,7 +261,6 @@ def create_generator_tab() -> Dict[str, "Component"]:
         btn_task_continue=btn_task_continue,
         btn_task_delete=btn_task_delete,
         btn_task_open_show=btn_task_open_show,
-        task_data_window=task_data_window,
         btn_task_restart=btn_task_restart,
         btn_task_close_show=btn_task_close_show,
         task_info_df=task_info_df
@@ -288,6 +281,7 @@ def callback_init_generator():
     session_flag = manager.get_elem_by_name('generation.session_flag')
 
     dataset_generation_name = manager.get_elem_by_name('generation.dataset_generation_name')
+    btn_generation_refresh = manager.get_elem_by_name('generation.btn_generation_refresh')
     btn_generation_show = manager.get_elem_by_name('generation.btn_generation_show')
     btn_generation_showmeta = manager.get_elem_by_name('generation.btn_generation_showmeta')
     btn_generation_remove = manager.get_elem_by_name('generation.btn_generation_remove')
@@ -389,6 +383,8 @@ def callback_init_generator():
     processing_collection_name = manager.get_elem_by_name('processing.processing_collection_name')
 
     # 生成数据管理
+    btn_generation_refresh.click(generation_get_filed_list, inputs=[user_name, gr.State('generation'), gr.State('type'), gr.State('generated_data')], outputs=[dataset_generation_name])
+    
     btn_generation_show.click(read_data, inputs=[user_name, gr.State('generation'), dataset_generation_name, gr.State('type'), gr.State('generated_data')], outputs=[collection_generation_data]).then(show_pages, inputs=[user_name, gr.State('generation'), dataset_generation_name], outputs=collection_generation_pages).then(get_logs, [user_name], [sys_info])
     ## 分页滑片滑动切换页数
     collection_generation_pages.change(get_page_content, inputs=[user_name, gr.State('generation'), dataset_generation_name, collection_generation_pages, gr.State('type'), gr.State('generated_data')], outputs=[collection_generation_data])

@@ -48,7 +48,7 @@ def datagen_worker(worker_id: int):
             gen_request = UserGenRequest(**task_data['gen_config'])
             # 这里构建了一个新的类BatchGenerator_async，要切回去，修改一下名字即可
             # gen_status, gendb = run_datagen(gen_request, task_data['task_id']) # 同步请求
-            gen_status, gendb = asyncio.run(run_datagen_async(gen_request, task_data['task_id']))  # 异步请求,使用asyncio.run执行异步函数
+            gen_status, gendb = asyncio.run(run_datagen_async(gen_request, task_data['task_id'], task_type=task_data['task_type']))  # 异步请求,使用asyncio.run执行异步函数
 
             
             # 执行所有后台任务（等待 batch_pool 完成）
