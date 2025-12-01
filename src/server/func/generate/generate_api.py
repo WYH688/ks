@@ -2,7 +2,7 @@ from typing import Optional, Union
 import requests
 from datetime import datetime
 from fastapi import APIRouter, Depends, BackgroundTasks
-from dependencies import get_db, redis_client, REDIS_QUEUE_KEY
+from dependencies import get_db, redis_client, REDIS_QUEUE_KEY, REDIS_PENDING_KEY
 from pydantic import BaseModel
 
 from .data_gen.dbOperation import GenDBOperator
@@ -160,7 +160,7 @@ async def generate_data(gen_config: UserGenRequest):
             return {'code': 500, 'data': '', 'message': f'初始化任务槽位失败: {str(e)}'}
         
         # ==============================================
-        # ====== 3. 推入 Redis 队列 ======
+        # ====== 3. 推入 Redis 待处理队列 (pending_queue) 
         # ==============================================
         try:
             # 构造任务载荷 (使用之前修正的正确结构)
@@ -172,8 +172,10 @@ async def generate_data(gen_config: UserGenRequest):
                 "slot_id": slot_id,
                 "create_time": time.time()
             }
-            result = redis_client.lpush(REDIS_QUEUE_KEY, json.dumps(task))
-            logger.info(f"✅ 任务已入队: task_id={task_id}, slot_id={slot_id}, 队列长度={result}")
+            # 任务先进入 pending_queue，由 Dispatcher 检查配额后分配到 ready_queue(任务的调度也视为任务消费的一部分，所以放在worker中)
+            result = redis_client.lpush(REDIS_PENDING_KEY, json.dumps(task))
+            
+            logger.info(f"✅ 任务已入队 (pending): task_id={task_id}, slot_id={slot_id}, 队列长度={result}")
             
             return {'code': 200, 'data': {'task_id': task_id, 'slot_id': slot_id}, 'message': '任务创建成功'}
             
@@ -343,9 +345,9 @@ async def generate_continue(user_name: str, slot_id: int):
         }
         
         try:
-            # 重新推入队列，等待调度器拉取
-            result = redis_client.lpush(REDIS_QUEUE_KEY, json.dumps(task))
-            logger.info(f"✅ 任务已重新入队: task_id={task_id}, slot_id={slot_id}, 队列长度={result}")
+            # 📌 重新推入 pending_queue，等待 Dispatcher 检查配额后调度
+            result = redis_client.lpush(REDIS_PENDING_KEY, json.dumps(task))
+            logger.info(f"✅ 任务已重新入队 (pending): task_id={task_id}, slot_id={slot_id}, 队列长度={result}")
             
             return {'code': 200, 'data': {'task_id': task_id, 'slot_id': slot_id}, 'message': '任务已成功继续并重新入队。'}
             

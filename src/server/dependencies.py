@@ -35,8 +35,10 @@ def deprecated_info(old_name, new_name, deadline=''):
 REDIS_HOST = os.getenv("REDIS_HOST", "redis")
 REDIS_PORT = int(os.getenv("REDIS_PORT", 6379))
 REDIS_PASSWORD = os.getenv("REDIS_PASSWORD", "redis123") 
-# 队列名字 datagen:task_queue
-REDIS_QUEUE_KEY = os.getenv("REDIS_QUEUE_KEY", "datagen:task_queue")
+# 队列名字
+REDIS_QUEUE_KEY = os.getenv("REDIS_QUEUE_KEY", "datagen:task_queue")  # ready_queue（Worker 消费）
+REDIS_PENDING_KEY = os.getenv("REDIS_PENDING_KEY", "datagen:pending_queue")  # pending_queue（Dispatcher 调度）
+REDIS_QUOTA_KEY = os.getenv("REDIS_QUOTA_KEY", "datagen:user_quota")
 
 # 连接同一网络内的Redis容器
 redis_client = redis.StrictRedis(

@@ -8,8 +8,9 @@ import pandas as pd
 from typing import Union
 from func.utils import get_search_condition
 import json
+import threading
 
-from dependencies import get_db, redis_client, REDIS_QUEUE_KEY
+from dependencies import get_db, redis_client, REDIS_QUEUE_KEY, REDIS_PENDING_KEY, REDIS_QUOTA_KEY
 import logging
 
 router_common = APIRouter()
@@ -159,6 +160,7 @@ def monitor_read_argu(user_name: str, db_type: str, name: str, start: int = 0, f
         return {'code':500, 'data':'', 'message':'数据库操作失败'}
 
 # wyh 新版本的暂停操作
+# 暂停操作存在问题，是假设worker会定期检查abort标志位，但是worker突然挂掉，没有人去检查abort
 @router_common.get("/standard-api/monitor/abort/")
 def monitor_abort(user_name: str, slot_id: str):
     '''
@@ -185,12 +187,14 @@ def monitor_abort(user_name: str, slot_id: str):
         if current_status not in ['running']:
             return {'code': 400, 'data':'', 'message':f'当前任务状态为 {current_status}，不允许中断操作'}
 
-        gen_db_operator = GenDBOperator(user_name=user_name)
+        # 3. 设置 abort 标志
         gen_db_operator.slot_manager.update_slot(slot_id_int, abort=1)
         logger.info(f"✅ 用户 {user_name} 任务 {slot_id_int} 已发送中断指令")
         return {'code': 200, 'data': '', 'message': '中断指令已发送'}
-    except:
-        return {'code': 500, 'data':'', 'message':'数据库更新失败'}
+
+    except Exception as e:
+        logger.error(f"❌ 中断操作失败: {e}", exc_info=True)
+        return {'code': 500, 'data':'', 'message': f'数据库更新失败: {str(e)}'}
 
 # wyh 新版本的删除操作
 @router_common.get("/standard-api/monitor/delete/")
@@ -199,7 +203,7 @@ def monitor_delete(user_name: str, slot_id: str):
     删除任务槽位：物理删除指定 slot_id 的任务记录
     规则：
     1. running 状态：禁止删除，返回错误。
-    2. ready 状态：必须先从 Redis 待处理队列中移除，然后再删除数据库记录。
+    2. ready 状态：必须先从 Redis 待处理（pending+queue）队列中移除，然后再删除数据库记录。
     3. 其他状态（finish/failed/abort）：直接删除数据库记录。
     '''
     try:
@@ -233,48 +237,74 @@ def monitor_delete(user_name: str, slot_id: str):
             }
             
         # 5. 规则二：Ready 状态需先从 Redis 队列撤回
+        # 注意：任务可能在 pending_queue 或 ready_queue 中
+        # pending_queue: 等待调度，不占用配额
+        # ready_queue: 已调度，占用配额，删除时需要释放配额
         if current_status == 'ready':
             is_removed_from_redis = False
+            from_ready_queue = False  # 标记是否从 ready 队列删除（需要释放配额）
             
             try:
-                # 获取队列所有数据
-                queue_items = redis_client.lrange(REDIS_QUEUE_KEY, 0, -1)
-                logger.info(f"🔍 开始在队列中查找: user={user_name}, slot={slot_id_int}, 队列长度={len(queue_items)}")
+                # 先尝试从 pending_queue 中删除（任务还在等待调度，不占配额）
+                pending_items = redis_client.lrange(REDIS_PENDING_KEY, 0, -1)
+                logger.info(f"🔍 开始在 pending 队列中查找: user={user_name}, slot={slot_id_int}, 队列长度={len(pending_items)}")
                 
                 target_item = None
-                for index, item in enumerate(queue_items):
+                for item in pending_items:
                     try:
                         task_dict = json.loads(item)
-                        
-                        # 获取队列中的值
-                        q_user = task_dict.get('user_name')
-                        q_slot = task_dict.get('slot_id')
-
-                        # 1. 转换成字符串 (防止 int vs str)
-                        if (str(q_user) == str(user_name) and 
-                            str(q_slot) == str(slot_id_int)):
-                            
-                            target_item = item 
-                            logger.info(f"   ✅ 找到匹配目标！")
+                        if (str(task_dict.get('user_name')) == str(user_name) and 
+                            str(task_dict.get('slot_id')) == str(slot_id_int)):
+                            target_item = item
                             break
-                            
                     except json.JSONDecodeError:
-                        logger.warning(f"   - 解析失败: {item}")
                         continue
                 
                 if target_item:
-                    # 关键修改：检查 lrem 的返回值
-                    # count=0 表示删除所有匹配项，返回被删除的数量
-                    removed_count = redis_client.lrem(REDIS_QUEUE_KEY, 0, target_item)
-                    
+                    removed_count = redis_client.lrem(REDIS_PENDING_KEY, 0, target_item)
                     if removed_count > 0:
                         is_removed_from_redis = True
-                        logger.info(f"♻️ 任务已从Redis队列撤回: slot={slot_id_int}")
+                        logger.info(f"♻️ 任务已从 pending 队列撤回: slot={slot_id_int}（无需释放配额）")
+                
+                # 如果 pending 队列没找到，再从 ready_queue 中删除（任务已被调度，占用配额）
+                if not is_removed_from_redis:
+                    queue_items = redis_client.lrange(REDIS_QUEUE_KEY, 0, -1)
+                    logger.info(f"🔍 开始在 ready 队列中查找: user={user_name}, slot={slot_id_int}, 队列长度={len(queue_items)}")
+                    
+                    target_item = None
+                    for item in queue_items:
+                        try:
+                            task_dict = json.loads(item)
+                            
+                            # 获取队列中的值
+                            q_user = task_dict.get('user_name')
+                            q_slot = task_dict.get('slot_id')
+
+                            # 转换成字符串 (防止 int vs str)
+                            if (str(q_user) == str(user_name) and 
+                                str(q_slot) == str(slot_id_int)):
+                                
+                                target_item = item 
+                                logger.info(f"   ✅ 找到匹配目标！")
+                                break
+                                
+                        except json.JSONDecodeError:
+                            logger.warning(f"   - 解析失败: {item}")
+                            continue
+                    
+                    if target_item:
+                        # 从 ready 队列删除任务
+                        removed_count = redis_client.lrem(REDIS_QUEUE_KEY, 0, target_item)
+                        
+                        if removed_count > 0:
+                            is_removed_from_redis = True
+                            from_ready_queue = True  # 标记需要释放配额
+                            logger.info(f"♻️ 任务已从 ready 队列撤回: slot={slot_id_int}")
+                        else:
+                            # 找到了 item 但没删掉？说明就在这一毫秒间被 Worker 取走了
+                            logger.warning(f"⚠️ 竞态发生：任务刚被 Worker 取走，拦截失败: slot={slot_id_int}")
                     else:
-                        # 找到了 item 但没删掉？说明就在这一毫秒间被 Worker 取走了！
-                        logger.warning(f"⚠️ 竞态发生：任务刚被 Worker 取走，拦截失败: slot={slot_id_int}")
-                else:
-                    logger.warning(f"⚠️ 状态显示 Ready 但队列中未找到任务 (可能已被取走): slot={slot_id_int}")
+                        logger.warning(f"⚠️ 状态显示 Ready 但队列中未找到任务 (可能已被取走): slot={slot_id_int}")
 
             except Exception as redis_e:
                 logger.error(f"❌ Redis 操作异常: {str(redis_e)}")
@@ -289,6 +319,15 @@ def monitor_delete(user_name: str, slot_id: str):
                     'data': '', 
                     'message': '删除失败：任务刚刚已被后台 Worker 领取并开始运行。请刷新页面查看最新状态，或尝试使用中断操作。'
                 }
+            
+            # 📌 如果从 ready 队列删除，需要释放配额
+            if from_ready_queue:
+                try:
+                    new_quota = redis_client.hincrby(REDIS_QUOTA_KEY, user_name, -1)
+                    logger.info(f"📉 删除 ready 任务，释放配额: {user_name} (当前配额: {new_quota})")
+                except Exception as quota_e:
+                    logger.error(f"❌ 释放配额失败: {str(quota_e)}")
+                    # 配额释放失败不影响删除流程，继续执行
 
         # 6. 调用管理器的删除方法 (DB物理删除)
         gen_db_operator.slot_manager.delete_slot(slot_id_int)
