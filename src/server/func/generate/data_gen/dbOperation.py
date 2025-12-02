@@ -136,7 +136,7 @@ class TaskSlotManager:
         new_slot.update({
             "slot_id": slot_id,
             "task_id": task_id,
-            "status": "ready",  # 直接设为就绪状态
+            "status": "pending",  # 直接设为就绪状态
             "template_name": template_name,
             "seed_name": seed_name,
             "generate_filename": generate_filename,

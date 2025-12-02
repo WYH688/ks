@@ -2,7 +2,7 @@ from typing import Optional, Union
 import requests
 from datetime import datetime
 from fastapi import APIRouter, Depends, BackgroundTasks
-from dependencies import get_db, redis_client, REDIS_QUEUE_KEY
+from dependencies import get_db, redis_client, REDIS_QUEUE_KEY, REDIS_PENDING_KEY, REDIS_QUOTA_KEY
 from pydantic import BaseModel
 
 from .data_gen.dbOperation import GenDBOperator
@@ -66,7 +66,7 @@ class UserGenRequest(BaseModel):
 async def generate_data(gen_config: UserGenRequest):
     '''
     功能简介：调度器中任务分配函数，创建新的任务槽位并分配任务
-    TCB状态： idle，ready，running，abort，finish，failed
+    TCB状态： idle，pending, ready，running，abort，finish，failed
     检查条件：
     1. 新任务输出文件名不能与任何已有任务输出文件同名。
     2. 新任务输出文件名不能与用户生成空间存储的文件名同名（除非设置了覆盖标志）。
@@ -160,7 +160,7 @@ async def generate_data(gen_config: UserGenRequest):
             return {'code': 500, 'data': '', 'message': f'初始化任务槽位失败: {str(e)}'}
         
         # ==============================================
-        # ====== 3. 推入 Redis 队列 ======
+        # ====== 3. 推入 Redis 待处理队列 (pending_queue) 
         # ==============================================
         try:
             # 构造任务载荷 (使用之前修正的正确结构)
@@ -173,8 +173,10 @@ async def generate_data(gen_config: UserGenRequest):
                 "slot_id": slot_id,
                 "create_time": time.time()
             }
-            result = redis_client.lpush(REDIS_QUEUE_KEY, json.dumps(task))
-            logger.info(f"✅ 任务已入队: task_id={task_id}, slot_id={slot_id}, 队列长度={result}")
+            # 任务先进入 pending_queue，由 Dispatcher 检查配额后分配到 ready_queue(任务的调度也视为任务消费的一部分，所以放在worker中)
+            result = redis_client.lpush(REDIS_PENDING_KEY, json.dumps(task))
+            
+            logger.info(f"✅ 任务已入队 (pending): task_id={task_id}, slot_id={slot_id}, 队列长度={result}")
             
             return {'code': 200, 'data': {'task_id': task_id, 'slot_id': slot_id}, 'message': '任务创建成功'}
             
@@ -322,8 +324,8 @@ async def generate_continue(user_name: str, slot_id: int):
         # ====== 2. 更新任务状态为 'ready' 并清除位图（断点续连的关键） ======
         try:
             # 状态设置为 'ready'
-            task_manager.update_slot(slot_id, status='ready', abort=0, error_code="")        
-            logger.info(f"✅ 任务 {slot_id} 状态已更新为 ready。")
+            task_manager.update_slot(slot_id, status='pending', abort=0, error_code="")        
+            logger.info(f"✅ 任务 {slot_id} 状态已更新为 pending")
 
         except Exception as e:
             logger.error(f"❌ 更新任务 {slot_id} 状态失败: {str(e)}", exc_info=True)
@@ -346,7 +348,7 @@ async def generate_continue(user_name: str, slot_id: int):
         
         try:
             # 重新推入队列，等待调度器拉取
-            result = redis_client.lpush(REDIS_QUEUE_KEY, json.dumps(task))
+            result = redis_client.lpush(REDIS_PENDING_KEY, json.dumps(task))
             logger.info(f"✅ 任务已重新入队: task_id={task_id}, slot_id={slot_id}, 队列长度={result}")
             
             return {'code': 200, 'data': {'task_id': task_id, 'slot_id': slot_id}, 'message': '任务已成功继续并重新入队。'}
@@ -413,8 +415,8 @@ async def generate_restart(user_name: str, slot_id: int):
         # ====== 2. 更新任务状态为 'ready' 并清除位图（断点续连的关键） ======
         try:
             # 状态设置为 'ready'
-            task_manager.update_slot(slot_id, status='ready', abort=0, error_code="", process=0)        
-            logger.info(f"✅ 任务 {slot_id} 状态已更新为 ready。")
+            task_manager.update_slot(slot_id, status='pending', abort=0, error_code="", process=0)        
+            logger.info(f"✅ 任务 {slot_id} 状态已更新为 pending。")
             
             total = task_manager.get_slot_info(slot_id)['total']
             task_manager.bitmap_manager.initialize_bitmap(slot_id, total)
@@ -439,9 +441,9 @@ async def generate_restart(user_name: str, slot_id: int):
         }
         
         try:
-            # 重新推入队列，等待调度器拉取
-            result = redis_client.lpush(REDIS_QUEUE_KEY, json.dumps(task))
-            logger.info(f"✅ 任务已重新入队: task_id={task_id}, slot_id={slot_id}, 队列长度={result}")
+            # 📌 重新推入 pending_queue，等待 Dispatcher 检查配额后调度
+            result = redis_client.lpush(REDIS_PENDING_KEY, json.dumps(task))
+            logger.info(f"✅ 任务已重新入队 (pending): task_id={task_id}, slot_id={slot_id}, 队列长度={result}")
             
             return {'code': 200, 'data': {'task_id': task_id, 'slot_id': slot_id}, 'message': '任务已成功继续并重新入队。'}
             
@@ -459,6 +461,154 @@ async def generate_restart(user_name: str, slot_id: int):
     except Exception as e:
         logger.error(f"❌ 继续任务处理失败: {str(e)}", exc_info=True)
         return {'code': 500, 'data': '', 'message': f'继续任务处理失败: {str(e)}'}
+
+# wyh 新版本的暂停操作
+@router_generate.get("/standard-api/generate/abort/")
+def generate_abort(user_name: str, slot_id: str):
+    '''
+    中断置位：将用户任务状态空间中的中断标志置位
+    除了running状态外，不允许中断
+    '''
+    try:
+        # 1. 类型转换：前端传来的 slot_id 是字符串，必须转为 int
+        try:
+            slot_id_int = int(slot_id)
+        except ValueError:
+            return {'code': 400, 'data': '', 'message': 'Slot ID 必须是数字'}
+        
+        # 2. 实例化操作器
+        gen_db_operator = GenDBOperator(user_name=user_name)
+
+        # 添加容错，除了running状态外，不允许中断
+        slot_info = gen_db_operator.slot_manager.get_slot_info(slot_id_int)
+        if not slot_info:
+            return {'code': 404, 'data':'', 'message':'未找到对应任务槽位信息'}
+        current_status = slot_info.get('status', '')
+        if current_status not in ['running']:
+            return {'code': 400, 'data':'', 'message':f'当前任务状态为 {current_status}，不允许中断操作'}
+
+        # 3. 设置 abort 标志
+        gen_db_operator.slot_manager.update_slot(slot_id_int, abort=1)
+        logger.info(f"✅ 用户 {user_name} 任务 {slot_id_int} 已发送中断指令")
+        return {'code': 200, 'data': '', 'message': '中断指令已发送'}
+
+    except Exception as e:
+        logger.error(f"❌ 中断操作失败: {e}", exc_info=True)
+        return {'code': 500, 'data':'', 'message': f'数据库更新失败: {str(e)}'}
+
+# pxh：12-2
+@router_generate.get("/standard-api/generate/delete/")
+def generate_delete(user_name: str, slot_id: str):
+    """
+    删除任务槽位：物理删除指定 slot_id 的任务记录
+    规则优化：
+    1. running 状态：禁止删除，返回错误；
+    2. pending 状态：仅从 pending 队列删除 → 再删 DB（不释放配额，因 pending 不占配额）；
+    3. ready 状态：仅从 ready 队列删除 → 释放配额 → 再删 DB；
+    4. 其他状态（finish/failed/abort）：直接删除 DB 记录。
+    """
+    # 状态-队列映射：精准绑定，避免无效遍历
+    STATUS_QUEUE_MAP = {
+        "pending": REDIS_PENDING_KEY,
+        "ready": REDIS_QUEUE_KEY
+    }
+
+    # 辅助函数：从指定 Redis 队列删除匹配任务
+    def remove_task_from_queue(queue_key: str) -> bool:
+        """从指定队列删除匹配 user_name + slot_id 的任务，返回是否删除成功"""
+        try:
+            items = redis_client.lrange(queue_key, 0, -1)
+            logger.info(f"[Redis] 遍历 {queue_key} 队列（长度: {len(items)}），匹配 user={user_name}, slot={slot_id_int}")
+            
+            # 查找匹配任务（用生成器优化遍历效率）
+            target_item = next(
+                (item for item in items if _is_match_task(item)),
+                None
+            )
+            if not target_item:
+                logger.warning(f"[Redis] 队列 {queue_key} 中未找到目标任务")
+                return False
+
+            # 删除任务（lrem 0 表示删除所有匹配项，避免漏删）
+            removed_count = redis_client.lrem(queue_key, 0, target_item)
+            if removed_count > 0:
+                logger.info(f"[Redis] 从 {queue_key} 成功删除任务（slot={slot_id_int}）")
+                return True
+            logger.warning(f"[Redis] 找到任务但删除失败（可能已被 Worker 取走）")
+            return False
+        except Exception as e:
+            logger.error(f"[Redis] 操作队列 {queue_key} 异常: {str(e)}", exc_info=True)
+            raise
+
+    # 辅助函数：判断任务是否匹配（user_name + slot_id）
+    def _is_match_task(task_item: str) -> bool:
+        """内部辅助：校验任务是否匹配目标用户和槽位"""
+        try:
+            task_dict = json.loads(task_item)
+            return (str(task_dict.get("user_name")) == str(user_name) and 
+                    str(task_dict.get("slot_id")) == str(slot_id_int))
+        except json.JSONDecodeError:
+            logger.warning(f"[Redis] 跳过无法解析的任务: {task_item[:50]}...")
+            return False
+
+    # 辅助函数：释放 ready 状态任务的配额
+    def release_quota() -> None:
+        """仅在 ready 队列任务删除成功后调用"""
+        try:
+            new_quota = redis_client.hincrby(REDIS_QUOTA_KEY, user_name, -1)
+            logger.info(f"[配额] 释放用户 {user_name} 配额，当前配额: {new_quota}")
+        except Exception as e:
+            logger.error(f"[配额] 释放失败: {str(e)}", exc_info=True)
+
+    try:
+        # 1. 校验并转换 slot_id 类型
+        try:
+            slot_id_int = int(slot_id)
+        except ValueError:
+            return {"code": 400, "data": "", "message": "Slot ID 必须是数字"}
+
+        # 2. 初始化 DB 操作器 + 获取槽位信息
+        gen_db_operator = GenDBOperator(user_name=user_name)
+        slot_info = gen_db_operator.slot_manager.get_slot_info(slot_id_int)
+        
+        if not slot_info:
+            return {"code": 404, "data": "", "message": f"未找到槽位 {slot_id_int}"}
+        
+        current_status = slot_info.get("status", "unknown")
+        logger.info(f"[删除任务] 开始处理: user={user_name}, slot={slot_id_int}, 状态={current_status}")
+
+        # 3. 按状态执行对应逻辑
+        if current_status == "running":
+            # 规则1：running 状态禁止删除
+            return {
+                "code": 403,
+                "data": "",
+                "message": "任务正在运行中，需先执行中断操作后再删除"
+            }
+        elif current_status in STATUS_QUEUE_MAP:
+            # 规则2/3：pending/ready 状态 → 精准操作对应队列
+            target_queue = STATUS_QUEUE_MAP[current_status]
+            deleted = remove_task_from_queue(target_queue)
+            
+            # 核心防御：队列未删除成功（竞态/状态不一致），禁止删 DB
+            if not deleted:
+                msg = (f"删除失败：任务状态为 {current_status}，但 {target_queue} 队列中未找到任务（可能已被调度/领取）"
+                       "请刷新页面查看最新状态后重试")
+                return {"code": 409, "data": "", "message": msg}
+            
+            # 仅 ready 状态需要释放配额
+            if current_status == "ready":
+                release_quota()
+
+        # 4. 所有前置条件满足 → 物理删除 DB 记录（其他状态直接删）
+        gen_db_operator.slot_manager.delete_slot(slot_id_int)
+        logger.info(f"[删除任务] 成功: user={user_name}, slot={slot_id_int}")
+        return {"code": 200, "data": "", "message": f"槽位 {slot_id_int} 删除成功"}
+
+    except Exception as e:
+        logger.error(f"[删除任务] 失败: {str(e)}", exc_info=True)
+        error_type = "Redis 操作失败" if "Redis" in str(e) else "数据库删除失败"
+        return {"code": 500, "data": "", "message": f"{error_type}: {str(e)}"}
 
 # 多插槽任务块获取
 @router_generate.get("/standard-api/monitor/get_all_generation_tasks/")

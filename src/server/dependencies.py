@@ -22,7 +22,8 @@ MONGO_PASS = os.getenv('MONGO_PASS', '123')
 MONGO_DB = os.getenv('MONGO_DB', 'admin')
 
 # 动态构建连接字符串
-client = MongoClient(f'mongodb://{MONGO_USER}:{MONGO_PASS}@{MONGO_HOST}:{MONGO_PORT}/{MONGO_DB}')
+MONGO_DB_CONFIG = f'mongodb://{MONGO_USER}:{MONGO_PASS}@{MONGO_HOST}:{MONGO_PORT}/{MONGO_DB}'
+client = MongoClient(MONGO_DB_CONFIG)
 
 # 数据库
 def get_db():
@@ -35,19 +36,24 @@ def deprecated_info(old_name, new_name, deadline=''):
 REDIS_HOST = os.getenv("REDIS_HOST", "redis")
 REDIS_PORT = int(os.getenv("REDIS_PORT", 6379))
 REDIS_PASSWORD = os.getenv("REDIS_PASSWORD", "redis123") 
-# 队列名字 datagen:task_queue
-REDIS_QUEUE_KEY = os.getenv("REDIS_QUEUE_KEY", "datagen:task_queue")
 
+# 队列名字
+REDIS_QUEUE_KEY = os.getenv("REDIS_QUEUE_KEY", "datagen:task_queue")
+REDIS_PROCESSING_KEY = os.getenv("REDIS_PROCESSING_KEY", "datagen:processing_queue")
+REDIS_DEAD_KEY = os.getenv("REDIS_DEAD_KEY", "datagen:dead_queue")
+REDIS_PENDING_KEY = os.getenv("REDIS_PENDING_KEY", "datagen:pending_queue")
+REDIS_QUOTA_KEY = os.getenv("REDIS_QUOTA_KEY", "datagen:user_quota")
+USER_MAX = int(os.getenv("USER_MAX", 4))  # 单用户最大并发数
+
+REDIS_CONFIG = {
+    "host": REDIS_HOST,
+    "port": REDIS_PORT,
+    "password": REDIS_PASSWORD,
+    "db": 0,
+    "decode_responses": True,
+}
 # 连接同一网络内的Redis容器
-redis_client = redis.StrictRedis(
-    host=REDIS_HOST,  # 必须是Redis容器的名称（而非localhost或IP）
-    port=REDIS_PORT,        # Redis容器的内部端口（默认6379，与启动时一致）
-    db=0,             # 数据库编号（默认0）
-    decode_responses=True,  # 自动解码为字符串
-    # 如果Redis设置了密码，需添加：
-    # password='你的Redis密码'
-    password=REDIS_PASSWORD
-)
+redis_client = redis.StrictRedis(**REDIS_CONFIG)
 # 加载向量模型
 class CustomEmbeddings:
     def __init__(self, url, timeout):
