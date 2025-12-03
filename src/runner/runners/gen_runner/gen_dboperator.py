@@ -397,9 +397,15 @@ class GenDBOperator(DBOperator):
         )
 
     def db_get_template(self, template_name):
-        collections = self.db[self.user_name]['generation']
-        template = collections.find_one({'name':template_name})
-        return template['content']
+        '''
+        功能简介：读取模板文件内容，支持大数据存储
+        返回：字典格式 {'text': '...', 'sep': '...'} 或原格式
+        '''
+        content = get_content(self.user_name, 'generation', template_name, self.db, filedname='type', filedvalue='template')
+        # 适配新的 list[dict] 格式 - 取第一个元素
+        if isinstance(content, list) and len(content) > 0:
+            return content[0]
+        return content
 
     def db_get_seed(self, seed_name, limit=0):
         '''

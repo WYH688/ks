@@ -258,7 +258,14 @@ def gr_generate_query(user_name, seed_name, template_name, FSG_min, FSG_max, FSG
         return gr.update()
     response = api_read(user_name, 'generation', template_name, 'type', 'template')
     if not response_checker(response): return ''
-    template_content = response['data']
+    template_data = response['data']
+    # 适配新的 list[dict] 格式
+    if isinstance(template_data, list) and len(template_data) > 0:
+        template_content = template_data[0]
+    elif isinstance(template_data, dict):
+        template_content = template_data
+    else:
+        template_content = {}
 
     response = api_read(user_name, 'generation', seed_name, 'type', 'seed')
     if not response_checker(response): return ''
@@ -282,7 +289,16 @@ def gr_generate_ba_query(user_name, template_name, seed_name, BA_template_map, B
 
     response = api_read(user_name, 'generation', template_name, 'type', 'template')
     if not response_checker(response): return None
-    template_content = response['data']
+    template_data = response['data']
+    # 适配新的 list[dict] 格式
+    if isinstance(template_data, list) and len(template_data) > 0:
+        template_content = template_data[0]
+    elif isinstance(template_data, dict):
+        template_content = template_data
+    else:
+        api_logs_write(user_name, f'[{__name__}] 模板数据格式错误')
+        gr.Warning("模板数据格式错误")
+        return None
     # 默认只读取2000条
     response = api_read(user_name, 'dataset_info', seed_name, limit=1)
     if not response_checker(response): return None
@@ -481,8 +497,11 @@ def template_input_save(user_name, template_input, template_sep, template_save_n
         api_logs_write(user_name, f"文件【{template_save_name}】在其他类型数据存在重复，无法覆盖，请重新命名文件")
         return 
 
-    template = {'text': template_input, 'sep': template_sep}
-    api_write(user_name, 'generation', template_save_name, template)
+    # template = {'text': template_input, 'sep': template_sep}
+    # 包装成list以适配存储接口
+    template = [{'text': template_input, 'sep': template_sep}]
+
+    api_write(user_name, 'generation', template_save_name, template, sub_type='template')
     api_store_filed(user_name, 'generation', template_save_name, 'type', 'template')
     gr.Info(f'用户{user_name}存储模板{template_save_name}成功！')
     api_logs_write(user_name, f"[{__name__}] 用户{user_name}存储模板{template_save_name}成功！")
@@ -519,7 +538,14 @@ def fsg_Temp_flush(user_name, template_name, filename, filevalue):
     response = api_read(user_name, 'generation', template_name, filename, filevalue)
     if not response_checker(response): return [gr.update()]*3
 
-    template_content = response['data']
+    template_data = response['data']
+    # 适配新的 list[dict] 格式
+    if isinstance(template_data, list) and len(template_data) > 0:
+        template_content = template_data[0]
+    elif isinstance(template_data, dict):
+        template_content = template_data
+    else:
+        template_content = {}
     return [gr.update(choices=list(template_content.keys() if template_content else []), value=None)]*3
 
 # ---数据管理---
@@ -568,11 +594,24 @@ def loda_template(user_name, tab, file_name, filedname=None, filedvalue=None):
         gr.Warning('请选择模板名')
         # api_logs_write(user_name, f'[{__name__}] 请选择模板名')
         return [gr.update()]*3
-    response = api_read_page(user_name, tab, file_name, page=1, filedname=None, filedvalue=None, limit=PAGE_LIMIT)
+    response = api_read_page(user_name, tab, file_name, page=1, filedname=filedname, filedvalue=filedvalue, limit=PAGE_LIMIT)
     if not response_checker(response): return 0, [], gr.update()
     data = response['data']
-    template = data['text']
-    sep = data['sep']
+    # template = data['text']
+    # sep = data['sep']
+    if isinstance(data, list) and len(data) > 0:
+        # 取列表的第一个元素
+        template_content = data[0]
+        template = template_content.get('text', '')
+        sep = template_content.get('sep', '')
+    elif isinstance(data, dict):
+        # 兼容旧数据的逻辑
+        template = data.get('text', '')
+        sep = data.get('sep', '')
+    else:
+        template = ''
+        sep = ''
+
     return template, sep, file_name
 
 
