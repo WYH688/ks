@@ -20,7 +20,8 @@ def update_process_bar(slide_status, visible=True):
     percentage = round(100 * slide_status['process'] / slide_status['total'], 0) if slide_status['total'] != 0 else 100.0
     if slide_status['abort']: status = 'abort'
     else: status = slide_status['status']
-    cost = slide_status['heart']
+    # 现在的heart是以秒为单位的（不是原来的+1），浮点数，取整显示
+    cost = int(slide_status['heart'])
     label = "Running {:d}/{:d} status:{} time: {:d}h {:d}min {:d}s".format(
         slide_status['process'],
         slide_status['total'],

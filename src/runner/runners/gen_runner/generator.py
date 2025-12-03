@@ -155,15 +155,23 @@ class Generator:
         self.stop_heartbeat_event = threading.Event()  # 创建停止心跳的事件
     
     # 每个生成器具有心跳机制
+    # 这里给改为时间
     def heart_beat(self, interval, dbobj):
         ''' 
         心跳机制：定时向数据库中写入心跳信息，表示生成器仍在运行
         '''
-        heart = 0
+        heart = dbobj.get_field(self.task_id, "heart")
+
+        start_time = time.time()
         while not self.stop_heartbeat_event.is_set():  # 如果 self.stop_heartbeat_event.set() 被调用，循环将终止
-            dbobj.set_heartbeat(self.task_id, heart)
             time.sleep(interval)
-            heart += 1
+            # 记录结束时间
+            end_time = time.time()
+            # 计算执行时间
+            execution_time = end_time - start_time
+            start_time = time.time()
+            heart += execution_time
+            dbobj.set_heartbeat(self.task_id, heart)
 
 class BatchGenerator_async(Generator):
     '''

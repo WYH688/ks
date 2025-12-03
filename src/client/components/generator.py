@@ -220,8 +220,7 @@ def create_generator_tab() -> Dict[str, "Component"]:
     ))
 
     with gr.Column():
-        with gr.Accordion(label='任务管理器', open=False) as task_manager:
-            all_tasks = gr.DataFrame(visible=False, interactive=False)
+        all_tasks = gr.DataFrame(visible=False, interactive=False)
 
     gr.Markdown('''### 任务管理''')
     with gr.Row(equal_height=True):
@@ -466,7 +465,7 @@ def callback_init_generator():
     btn_task_pause.click(pause_task, inputs=[user_name, task_selector_dropdown], outputs=[sys_info])
     btn_task_continue.click(continue_task, inputs=[user_name, task_selector_dropdown], outputs=[sys_info])
     # 任务管理：6.删除任务；7.重启任务
-    btn_task_delete.click(delete_task, inputs=[user_name, task_selector_dropdown], outputs=[sys_info])
+    btn_task_delete.click(delete_task, inputs=[user_name, task_selector_dropdown], outputs=[all_tasks, sys_info, task_selector_dropdown, task_info_df])
     btn_task_restart.click(restart_task, inputs=[user_name, task_selector_dropdown], outputs=[sys_info])
 
 # 登录状态初始化

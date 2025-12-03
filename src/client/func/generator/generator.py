@@ -33,17 +33,26 @@ def generate_data(component_data):
         return gr.update(), get_logs(user_name)
     if not check_template_glue(user_name, generate_config): 
         return gr.update(), get_logs(user_name)
+    
     # 3. 生成请求与监控
-    df = gr_generate({'user_name':user_name, 'generation':generate_config})
-
-    return gr.update(value=df, visible=True), get_logs(user_name)
+    success = gr_generate({'user_name':user_name, 'generation':generate_config})
+    
+    # 4. 根据生成结果更新任务表格
+    if success:
+        # 生成成功：刷新任务表格
+        df = get_task_table_df(user_name)
+        df_processed = _process_task_dataframe(df)
+        return gr.update(value=df_processed, visible=True), get_logs(user_name)
+    else:
+        # 生成失败：保持表格状态不变，只更新日志
+        return gr.update(), get_logs(user_name)
 
 # wyh
 # 生成控制---创建生成任务和监控窗口---核心函数
 def gr_generate(request_config):
     """
     功能简介：实现生成功能API的调用。
-    1. 实现增量数据请求，增加数据性能(v24.6.4)
+    返回值：成功返回 True，失败返回 False
     """
     user_name = request_config['user_name']
     gr.Info('[ Status ] 准备开启生成任务... ')
@@ -53,18 +62,12 @@ def gr_generate(request_config):
     response = requests.post(url_generate, json=request_config)
     if response.json()['code'] != 200: 
         gr.Warning('【 失败 】 '+ response.json()['message'])
-        return 
+        api_logs_write(user_name, f'[{__name__}] 生成任务提交失败：{response.json()["message"]}')
+        return False
     
     gr.Info('[ Status ] 生成任务已提交，正在后台执行... ')
-    response = api_get_all_generation_tasks(user_name)
-    if not response_checker(response): return     
-    df = pd.DataFrame(response['data'])
-    df = reorder_columns(df, ['slot_id', 'generate_filename'])
-    # 2. 【优化点 1】在展示前删除 task_config 列
-    COLUMN_TO_DROP = 'task_config'
-    if COLUMN_TO_DROP in df.columns:
-        df = df.drop(columns=[COLUMN_TO_DROP])
-    return df
+    api_logs_write(user_name, f'[{__name__}] 生成任务已提交成功')
+    return True
 
 # 生成控制---断点续连
 def gr_generate_show(user_name, session_flag, slot_id):
@@ -72,6 +75,11 @@ def gr_generate_show(user_name, session_flag, slot_id):
     功能简介：实现生成功能的断点续连。
     1. 实现增量数据请求，增加数据性能(v24.6.4)
     """
+    # 参数检查
+    if not slot_id:
+        gr.Warning('请选择任务')
+        return gr.update(), get_logs(user_name), gr.update()
+    
     stop_event: threading.Event = session_flag['stop_event']
     stop_event.clear() # 开始时清除信号
     
@@ -200,20 +208,19 @@ def reorder_columns(df, first_columns_list:list):
     df_reordered = df[new_column_order]
     
     return df_reordered
+
 # 获取全局任务
 def get_all_tasks(user_name):
-    response = api_get_all_generation_tasks(user_name)
-    if not response_checker(response): return     
-    df = pd.DataFrame(response['data'])
-        
-    if response['data']:
-        df = reorder_columns(df, ['slot_id', 'generate_filename'])
-        # 2. 【优化点 1】在展示前删除 task_config 列
-        COLUMN_TO_DROP = 'task_config'
-        if COLUMN_TO_DROP in df.columns:
-            df = df.drop(columns=[COLUMN_TO_DROP])
+    df = get_task_table_df(user_name)
+
+    # 安全性检查
+    if df is None or df.empty:
+        df = pd.DataFrame()
+        return gr.update(value=df, visible=True)
+    
+    df_processed = _process_task_dataframe(df)
             
-    return gr.update(value=df, visible=True) 
+    return gr.update(value=df_processed, visible=True) 
 
 # 任务管理--任务id列表
 def get_task_list(user_name):
@@ -226,18 +233,19 @@ def get_task_list(user_name):
 
 # 任务管理--指定任务信息展示
 def get_task_info(user_name, task_id):
-    response = api_get_all_generation_tasks(user_name)
-    if not response_checker(response): return 
-    df = pd.DataFrame(response['data'])
-    if response['data']:
-        df = df.loc[df['slot_id'] == task_id]
-        df = reorder_columns(df, ['slot_id', 'generate_filename'])
-        # 3. 【优化点 2】在展示前删除 task_config 列
-        COLUMN_TO_DROP = 'task_config'
-        if COLUMN_TO_DROP in df.columns:
-            df = df.drop(columns=[COLUMN_TO_DROP])
-            
-    return gr.update(value=df, visible=True)
+    df = get_task_table_df(user_name)
+    if df is None or df.empty:
+        return gr.update()
+
+    if not df.empty and 'slot_id' in df.columns:
+        # 强转字符串对比，防止类型不一致
+        df = df[df['slot_id'].astype(str) == str(task_id)]
+    
+    # 数据汉化
+    df_processed = _process_task_dataframe(df)
+    
+    return gr.update(value=df_processed, visible=True)
+
 ## ------------ 模板预览 -----------------
 # 模板预览----fewshot
 def gr_generate_query(user_name, seed_name, template_name, FSG_min, FSG_max, FSG_typ, FSG_template_map, FSG_sep_map, FSG_prompt_map, FSG_response_map):
@@ -559,7 +567,7 @@ def loda_template(user_name, tab, file_name, filedname=None, filedvalue=None):
     if not file_name:
         gr.Warning('请选择模板名')
         # api_logs_write(user_name, f'[{__name__}] 请选择模板名')
-        return [gr.update()]*2
+        return [gr.update()]*3
     response = api_read_page(user_name, tab, file_name, page=1, filedname=None, filedvalue=None, limit=PAGE_LIMIT)
     if not response_checker(response): return 0, [], gr.update()
     data = response['data']
@@ -601,13 +609,29 @@ def continue_task(user_name, slot_id):
 # wyh 删除任务
 def delete_task(user_name, slot_id):
     response = api_task_delete(user_name, slot_id)
+    
+    # 获取最新的任务表格数据
+    df = get_task_table_df(user_name)
+    df_processed = _process_task_dataframe(df)
+    
+    # 安全地获取新的选项列表（处理空 DataFrame 的情况）
+    if df.empty or 'slot_id' not in df.columns:
+        new_choices = []
+    else:
+        new_choices = [str(sid) for sid in df['slot_id'].tolist()]
+    
     if response['code'] == 200:
         gr.Info(f'任务{slot_id}已删除')
         api_logs_write(user_name, f'[{__name__}] 任务{slot_id}已删除')
+        # 删除成功：更新表格、日志、清空下拉框选择和隐藏详情
+        return gr.update(value=df_processed, visible=True), get_logs(user_name), gr.update(choices=new_choices, value=None), gr.update(value=None, visible=False)
     else:
-        gr.Warning(f'任务{slot_id}删除失败')
-        api_logs_write(user_name, f'[{__name__}] 任务{slot_id}删除失败')
-    return  
+        error_msg = response.get('message', '未知错误')
+        gr.Warning(f'任务{slot_id}删除失败：{error_msg}')
+        api_logs_write(user_name, f'[{__name__}] 任务{slot_id}删除失败：{error_msg}')
+        # 删除失败：只更新表格和日志，保持下拉框选择和详情面板不变
+        return gr.update(value=df_processed, visible=True), get_logs(user_name), gr.update(choices=new_choices), gr.update()
+  
 
 # pxh 11-27 重启任务
 def restart_task(user_name, slot_id):
@@ -629,4 +653,70 @@ def restart_task(user_name, slot_id):
         gr.Warning(f'任务{slot_id}重置失败：{response_reset.get("message", "未知错误")}')
         api_logs_write(user_name, f'[{__name__}] 任务{slot_id}重置失败：{response_reset.get("message", "未知错误")}')
     return
-        
+
+# 数据表和单个任务的处理逻辑是相同的
+def _process_task_dataframe(df):
+    """
+    内部工具函数：专门负责将原始的任务 DataFrame 进行时间格式化、排序和汉化。
+    不涉及 API 请求，只处理数据。
+    """
+    if df.empty:
+        return df
+
+    # --- A. 时间格式化 ---
+    time_cols = ['create_time', 'update_time', 'last_active_time']
+    def safe_time_fmt(ts):
+        try:
+            if ts is None or ts == "" or ts == 0 or pd.isna(ts): return "-"
+            return pd.to_datetime(ts).strftime('%Y-%m-%d %H:%M:%S')
+        except: return str(ts)
+
+    for col in time_cols:
+        if col in df.columns:
+            df[col] = df[col].apply(safe_time_fmt)
+
+    # --- B. 列排序 ---
+    priority_cols = [
+        'slot_id', 'generate_filename', 'status', 'process', 
+        'total', 'create_time', 'error_code'
+    ]
+    df = reorder_columns(df, priority_cols)
+
+    # --- C. 隐藏列 ---
+    cols_to_drop = ['task_config']
+    df = df.drop(columns=[c for c in cols_to_drop if c in df.columns])
+
+    # --- D. task_id 后置 ---
+    if 'task_id' in df.columns:
+        cols = [c for c in df.columns if c != 'task_id'] + ['task_id']
+        df = df[cols]
+
+    # --- E. 汉化 ---
+    rename_map = {
+        'slot_id': '任务槽',
+        'task_id': '任务ID',
+        'status': '当前状态',
+        'process': '已完成数',
+        'abort': '暂停',
+        'total': '总任务量',
+        'error_code': '错误码',
+        'template_name': '模板名称',
+        'seed_name': '种子名称',
+        'generate_filename': '生成文件名',
+        'update_time': '更新时间',
+        'create_time': '创建时间',
+        'last_active_time': '最后活跃',
+    }
+    df = df.rename(columns=rename_map)
+    
+    return df
+
+# 任务管理--任务表格数据处理
+def get_task_table_df(user_name):
+    # 1. 请求数据
+    response = api_get_all_generation_tasks(user_name)
+    if not response_checker(response): return pd.DataFrame()
+    df = pd.DataFrame(response['data'])
+    
+    # 2. 返回任务表格数据
+    return df
